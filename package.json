@@ -1,0 +1,28 @@
+{
+  "name": "squish-club",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "node tools/build.mjs",
+    "build:wechat": "node tools/build-wechat.mjs",
+    "wechat:doctor": "node tools/wechat-devtools.mjs doctor",
+    "wechat:open": "node tools/wechat-devtools.mjs open",
+    "wechat:preview": "node tools/wechat-devtools.mjs preview",
+    "build:mini-preview": "node tools/build-mini-preview.mjs",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "models": "blender -b -P tools/make-toys.py"
+  },
+  "dependencies": {
+    "@galacean/engine-core": "1.6.14",
+    "@galacean/engine-math": "1.6.14",
+    "@galacean/engine-rhi-webgl": "1.6.14",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.0",
+    "playwright-core": "1.65.2",
+    "vite": "8.4.1"
+  }
+}
