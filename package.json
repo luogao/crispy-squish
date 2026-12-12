@@ -10,6 +10,7 @@
     "wechat:doctor": "node tools/wechat-devtools.mjs doctor",
     "wechat:open": "node tools/wechat-devtools.mjs open",
     "wechat:preview": "node tools/wechat-devtools.mjs preview",
+    "wechat:release": "node tools/wechat-release.mjs",
     "build:mini-preview": "node tools/build-mini-preview.mjs",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
     "models": "blender -b -P tools/make-toys.py"

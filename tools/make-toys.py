@@ -1,5 +1,5 @@
-"""Generate the three game models. Run with blender -b -P tools/make-toys.py.
-Optional: -- --preview-dir /tmp/mochi --thumb-dir public/thumbs for studio views and thumbnails.
+"""Generate the game models. Run with blender -b -P tools/make-toys.py.
+Optional: -- --thumb-dir public/thumbs --wechat-thumb-dir src/wechat/thumbs to rebuild both thumbnail sets.
 Coordinates in the modeling functions match the exported glTF: Y up, Z towards the face.
 """
 
@@ -7,11 +7,7 @@ import argparse
 import math
 from pathlib import Path
 import random
-import struct
-import tempfile
-import zlib
-
-import numpy as np
+import runpy
 import sys
 
 import bmesh
@@ -21,11 +17,7 @@ from mathutils import Vector
 TAU = math.tau
 UP = Vector((0, 1, 0))
 OUT = Path(__file__).resolve().parents[1] / "public" / "models"
-PALETTES = {
-    "berry": ("FB9EB4", "FFD0D6", "FFF3D2"),
-    "custard": ("F5AB54", "FFDF89", "FFF4BC"),
-    "matcha": ("9DBF71", "CEE38B", "E9FAD7"),
-}
+ART = OUT.parent / "art"
 
 
 def lin(value):
@@ -41,7 +33,7 @@ def blender(v):
     return (v[0], -v[2], v[1])
 
 
-def material(name, hexcode, rough=0.37, *, tinted=False):
+def material(name, hexcode, rough=0.37, *, image=None):
     mat = bpy.data.materials.new(name)
     mat.diffuse_color = (*color(hexcode), 1)
     mat.use_nodes = True
@@ -50,14 +42,25 @@ def material(name, hexcode, rough=0.37, *, tinted=False):
     bsdf.inputs["Roughness"].default_value = rough
     bsdf.inputs["Coat Weight"].default_value = 0.23
     bsdf.inputs["Coat Roughness"].default_value = max(0.16, rough * 0.79)
-    if tinted:
-        attr = mat.node_tree.nodes.new("ShaderNodeVertexColor")
-        attr.layer_name = "Tint"
-        mat.node_tree.links.new(attr.outputs["Color"], bsdf.inputs["Base Color"])
+    if image is not None:
+        bitmap = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        bitmap.image = bpy.data.images.load(str(image), check_existing=True)
+        albedo = bitmap.outputs["Color"]
+        if hexcode != "FFFFFF":
+            # The exporter recognizes this node as glTF's baseColorFactor.
+            mix = mat.node_tree.nodes.new("ShaderNodeMix")
+            mix.data_type = "RGBA"
+            mix.blend_type = "MULTIPLY"
+            mix.inputs["Factor"].default_value = 1.0
+            a, b = [socket for socket in mix.inputs if socket.name in ("A", "B") and socket.type == "RGBA"]
+            mat.node_tree.links.new(albedo, a)
+            b.default_value = mat.diffuse_color
+            albedo = next(socket for socket in mix.outputs if socket.type == "RGBA")
+        mat.node_tree.links.new(albedo, bsdf.inputs["Base Color"])
     return mat
 
 
-def mesh(name, points, faces, mat, normals=None, tints=None, origin=None):
+def mesh(name, points, faces, mat, normals=None, origin=None):
     # Keep node origins on each chip, so that its rotation after breaking is local.
     org = sum(points, Vector()) / len(points) if origin is None else Vector(origin)
     geo = bpy.data.meshes.new(name)
@@ -66,10 +69,6 @@ def mesh(name, points, faces, mat, normals=None, tints=None, origin=None):
     geo.polygons.foreach_set("use_smooth", [True] * len(geo.polygons))
     if normals:
         geo.normals_split_custom_set_from_vertices([blender(v) for v in normals])
-    if tints:
-        attr = geo.color_attributes.new(name="Tint", type="BYTE_COLOR", domain="POINT")
-        attr.data.foreach_set("color", [v for tint in tints for v in (*tint, 1)])
-        geo.color_attributes.active_color = attr
     geo.materials.append(mat)
     obj = bpy.data.objects.new(name, geo)
     bpy.context.collection.objects.link(obj)
@@ -106,13 +105,67 @@ def sphere_grid(lat, lon):
     return pts, faces
 
 
-def body(q):
+def rounded_coord(value, exponent):
+    return math.copysign(abs(value) ** exponent, value)
+
+
+def sea_slug(q):
     x, y, z = q
-    stretch = max(0.0001, 1 - y * y) ** (-0.052)
-    breadth = (1 - 0.14 * y) * stretch
-    raw_height = 0.73 + 0.82 * y
-    height = 0.5 * (raw_height + math.sqrt(raw_height * raw_height + 0.045**2))
-    return Vector((1.252 * x * breadth, height, 0.891 * z * breadth * (1 + 0.025 * x)))
+    # A wavy mantle runs all the way around the animal and narrows into the tail.
+    angle = math.atan2(x, z)
+    skirt = math.exp(-((y + 0.40) / 0.27) ** 2)
+    wave = math.cos(9 * angle + 0.65 * math.sin(2 * angle))
+    width = (0.99 + 0.13 * z) * (1 + skirt * (0.28 + 0.068 * wave))
+    return Vector((x * width, 0.66 + 0.66 * y + 0.074 * wave * skirt,
+                   1.09 * z * (1 + 0.09 * skirt) + 0.11 * (1 - y) * z))
+
+
+def loaf(q):
+    x, y, z = q
+    # Broad cheeks at the front, a gently domed back and a flat sitting pose.
+    return Vector((0.99 * rounded_coord(x, 0.77) * (1 - 0.09 * y),
+                   0.81 + 0.78 * rounded_coord(y, 0.79) + 0.038 * z,
+                   1.14 * rounded_coord(z, 0.76) * (1 - 0.09 * y)))
+
+
+def rain_frog(q):
+    x, y, z = q
+    cheeks = 1.04 + 0.12 * z - 0.13 * y
+    return Vector((1.16 * x * cheeks, 0.63 + 0.62 * y, 0.88 * z * (1 - 0.12 * y)))
+
+
+def mandarin(q):
+    x, y, z = q
+    radius = math.hypot(x, z)
+    # Gentle grooves radiate from the calyx on a low, oblate fruit.
+    lobes = 1 + 0.016 * math.cos(9 * math.atan2(z, x) + 0.35) * (0.35 + 0.65 * y*y)
+    height = 0.79 + 0.77*y - 0.19 * max(0, y)**14 + 0.065 * max(0, -y)**12
+    height += 0.025 * radius * max(0, y)**4 * math.cos(9 * math.atan2(z, x) + 0.35)
+    return Vector((1.10*x*lobes, height, 1.04*z*lobes))
+
+
+def peach(q):
+    x, y, z = q
+    # The suture runs from the top cleft down the front of the fruit to its point.
+    seam_x = x - 0.10*(1-y*y) + 0.05*y
+    cleft = math.exp(-(seam_x / 0.155)**2)
+    shoulder = 1 + 0.19*y - 0.09*max(0, -y)**2
+    height = 1.02 + 1.01*y - 0.20*max(0, y)**9
+    height -= 0.10 * cleft * max(0, y)**2
+    return Vector((1.04*x*shoulder + 0.09*max(0, -y)**2,
+                   height + 0.028*x, 0.98*z*shoulder*(1 - 0.115*cleft)))
+
+
+def strawberry(q):
+    x, y, z = q
+    # Broad shoulders and tapered blossom end, with a slight natural lean.
+    shoulder = 0.93 + 0.31*y - 0.085*max(0, -y)**2
+    height = 1.14 + 1.13*y - 0.21*max(0, y)**5
+    return Vector((x*shoulder + 0.06*(1-y)**2, height + 0.035*x, 0.86*z*shoulder))
+
+
+FRUIT_BODIES = {"mandarin": mandarin, "peach": peach, "strawberry": strawberry}
+BODIES = {"berry": sea_slug, "custard": loaf, "matcha": rain_frog, **FRUIT_BODIES}
 
 
 def tangent_axes(normal):
@@ -123,7 +176,7 @@ def tangent_axes(normal):
     return right, normal.cross(right).normalized()
 
 
-def skin_normal(q):
+def skin_normal(body, q):
     a, b = tangent_axes(q)
     h = 0.00035
     da = body((q + h * a).normalized()) - body((q - h * a).normalized())
@@ -131,13 +184,10 @@ def skin_normal(q):
     return da.cross(db).normalized()
 
 
-def skin_point(x, h):
-    # Invert the body's height and width to place details directly on its surface.
-    actual_y = (h - 0.045**2 / (4 * h) - 0.73) / 0.82
-    span = (1 - 0.14 * actual_y) * max(0.0001, 1 - actual_y**2) ** (-0.052)
-    dx = x / (1.252 * span)
-    q = Vector((dx, actual_y, math.sqrt(max(0.00001, 1 - actual_y**2 - dx**2)))).normalized()
-    return body(q), skin_normal(q)
+def spherical_uv(q):
+    # Put the wrap seam on the back. The same direction maps to the same texel
+    # on the intact shell, each breakable chip, and its unbroken neighbours.
+    return 0.5 + math.atan2(q.x, q.z) / TAU, 0.5 + math.asin(max(-1, min(1, q.y))) / math.pi
 
 
 def ellipsoid(name, center, radii, mat, basis=None, tweak=None, resolution=(16, 28)):
@@ -149,13 +199,9 @@ def ellipsoid(name, center, radii, mat, basis=None, tweak=None, resolution=(16, 
     for d in directions:
         u = tweak(d) if tweak else d
         out.append(o + sum((v * k * r for v, k, r in zip(basis, u, radii)), Vector()))
-    return mesh("Feature_" + name, out, faces, mat, origin=o)
-
-
-def surface_oval(name, x, h, radii, mat, lift=0):
-    center, n = skin_point(x, h)
-    a, b = tangent_axes(n)
-    return ellipsoid(name, center + n * lift, radii, mat, basis=(a, b, n))
+    obj = mesh("Feature_" + name, out, faces, mat, origin=o)
+    add_uvs(obj, [spherical_uv(d) for d in directions])
+    return obj
 
 
 def voronoi_regions(count):
@@ -201,55 +247,6 @@ def warp(v):
     ).normalized()
 
 
-def smoothstep(a, b, x):
-    t = max(0, min(1, (x - a) / (b - a)))
-    return t * t * (3 - 2 * t)
-
-
-def caramel_texture(material):
-    # Fine pigment edges need texture detail independent of fracture tessellation.
-    width, height = 768, 384
-    h = 1 - 2 * (np.arange(height)[:, None] + 0.5) / height
-    theta = ((np.arange(width) + 0.5) / width - 0.5) * TAU
-    boundary = 0.72 + 0.040 * np.sin(5 * theta) + 0.018 * np.cos(8 * theta + 0.8)
-    for a, depth, spread in (
-        (-0.68, 0.26, 0.17),
-        (0.14, 0.16, 0.12),
-        (0.89, 0.23, 0.16),
-        (2.3, 0.23, 0.14),
-    ):
-        boundary -= depth * np.exp(-(((theta - a) / spread) ** 2))
-    edge = h - boundary
-    coat = np.clip(edge / 0.009 + 0.5, 0, 1)
-    warm = np.clip((h + 0.8) / 1.8, 0, 1)
-    color_a, color_b = np.array([244, 167, 77]), np.array([255, 220, 139])
-    custard = color_a + warm[..., None] * (color_b - color_a)
-    glaze = np.array([182, 96, 53]) + (0.5 + 0.5 * h[..., None]) ** 2 * np.array([27, 20, 11])
-    rim = np.exp(-(((edge - 0.012) / 0.015) ** 2)) * 7
-    rgb = (1 - coat[..., None]) * custard + coat[..., None] * (glaze + rim[..., None])
-    pixels = np.uint8(np.clip(rgb, 0, 255))
-
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    scanlines = b"".join(b"\0" + row.tobytes() for row in pixels)
-    payload = (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(scanlines, 9))
-        + chunk(b"IEND", b"")
-    )
-    with tempfile.TemporaryDirectory() as scratch:
-        path = Path(scratch) / "caramel-coating.png"
-        path.write_bytes(payload)
-        image = bpy.data.images.load(str(path))
-        image.pack()
-    texture = material.node_tree.nodes.new("ShaderNodeTexImage")
-    texture.image = image
-    bsdf = material.node_tree.nodes.get("Principled BSDF")
-    material.node_tree.links.new(texture.outputs["Color"], bsdf.inputs["Base Color"])
-
-
 def add_uvs(obj, coords):
     data = obj.data
     texture = data.uv_layers.new(name="Coating")
@@ -260,44 +257,53 @@ def add_uvs(obj, coords):
             texture.data[j].uv = (u + 1 if back_seam and u < 0.5 else u, v)
 
 
-def make_shell(kind, shell, core):
-    bottom, top, _ = PALETTES[kind]
-    base, light = color(bottom), color(top)
-    glazed = kind == "custard"
-    if glazed:
-        caramel_texture(shell)
+def secret_filling(body, center, core, kind):
+    # Colour and relief share the core's UVs. The revealed design follows the
+    # same persistent dents as the filling and stays below the unbroken coating.
+    name = kind
+    relief = bpy.data.images.load(str(Path(__file__).parent / "sculpts" / (name + "-relief.png")))
+    relief.colorspace_settings.name = "Non-Color"
+    width, height = relief.size
+    samples = relief.pixels[:]
+    unit, faces = sphere_grid(50, 92)
+    texcoords = [spherical_uv(q) for q in unit]
+    points = []
+    base = 0.82
+    for q, (u, v) in zip(unit, texcoords):
+        x = round(u * width - 0.5) % width
+        y = max(0, min(height - 1, round(v * height - 0.5)))
+        radius = base + (0.955 - base) * samples[(y * width + x) * 4]
+        points.append(center + (body(q) - center) * radius)
+    obj = mesh("Core_Body", points, faces, core, origin=center)
+    add_uvs(obj, texcoords)
 
-    def tint(q):
-        return base.lerp(light, 0.18 + 0.78 * smoothstep(-0.7, 0.98, q.y))
 
-    center = Vector((0, 0.74, 0))
-    continuous, intact_faces = sphere_grid(48, 96)
-    intact = mesh(
-        "Coating_Intact",
-        [body(q) for q in continuous],
-        intact_faces,
-        shell,
-        [skin_normal(q) for q in continuous],
-        None if glazed else [tint(q) for q in continuous],
-        origin=center,
-    )
-    if glazed:
-        add_uvs(intact, [(0.5 + math.atan2(q.x, q.z) / TAU, 0.5 + 0.5 * q.y) for q in continuous])
+def make_shell(body, shell, core, *, kind, section=None, count=54, parent=None):
+    center = (body(UP) + body(-UP)) * 0.5
+    parasol = section == "Parasol"
+    thickness = 0.020 if parasol else 0.035
+    skin_index = {}
+    skin_points, skin_normals, skin_uvs, skin_faces = [], [], [], []
 
-    for piece, (seed, corners) in enumerate(voronoi_regions(54)):
-        points, normals, tints, faces, keys, edge = [], [], [], [], {}, []
-        texcoords = []
+    for piece, (seed, corners) in enumerate(voronoi_regions(count)):
+        points, normals, faces, keys, edge = [], [], [], {}, []
+        texcoords, skin_vertices = [], []
 
         def vert(q):
             q = warp(q.normalized())
             key = tuple(round(c, 5) for c in q)
             if key not in keys:
+                if key not in skin_index:
+                    skin_index[key] = len(skin_points)
+                    skin_points.append(body(q))
+                    skin_normals.append(skin_normal(body, q))
+                    skin_uvs.append(spherical_uv(q))
+                shared = skin_index[key]
                 keys[key] = len(points)
-                points.append(body(q))
-                normals.append(skin_normal(q))
-                tints.append(tint(q))
-                if glazed:
-                    texcoords.append((0.5 + math.atan2(q.x, q.z) / TAU, 0.5 + 0.5 * q.y))
+                points.append(skin_points[shared])
+                normals.append(skin_normals[shared])
+                texcoords.append(skin_uvs[shared])
+                skin_vertices.append(shared)
             return keys[key]
 
         n = 6
@@ -317,39 +323,66 @@ def make_shell(kind, shell, core):
                         faces.append((rows[i][j], rows[i + 1][j + 1], rows[i][j + 1]))
             edge.extend(rows[-1][:-1])
 
+        # Draw these very triangles in the intact shell. Keep the chip's side
+        # walls and cut interior out of the joined surface.
+        skin_faces.extend(tuple(skin_vertices[i] for i in face) for face in faces)
+
         # The shared outer normals keep the untouched toy smooth. Independent
         # duplicate vertices on the cut edge give the freed wafer a crisp lip.
+        outer_vertex_count = len(points)
         inner = []
         for j, i in enumerate(edge):
             ii = edge[(j + 1) % len(edge)]
             lip = (points[ii] - points[i]).cross(normals[i]).normalized()
             a = len(points)
-            for idx, depth in ((i, 0), (ii, 0), (ii, 0.035), (i, 0.035)):
+            for idx, depth in ((i, 0), (ii, 0), (ii, thickness), (i, thickness)):
                 points.append(points[idx] - normals[idx] * depth)
                 normals.append(lip)
-                if glazed:
-                    texcoords.append(texcoords[idx] if not depth else (texcoords[idx][0], 0.42))
-                tints.append(tints[idx] if not depth else tints[idx].lerp(color("FFF0C6"), 0.7))
+                u, v = texcoords[idx]
+                texcoords.append((u, v - depth * 0.2))
             faces.append((a, a + 3, a + 2, a + 1))
             inner.append(a + 3)
         # Independent, gently convex interior, visible when the shell curls up.
         origin = body(warp(seed))
         middle = len(points)
-        points.append(origin - skin_normal(warp(seed)) * 0.042)
-        normals.append(-skin_normal(warp(seed)))
-        tints.append(tints[0].lerp(color("FFF0C6"), 0.7))
+        points.append(origin - skin_normal(body, warp(seed)) * (thickness * 1.2))
+        normals.append(-skin_normal(body, warp(seed)))
+        texcoords.append(spherical_uv(warp(seed)))
         for j, i in enumerate(inner):
             faces.append((middle, inner[(j + 1) % len(inner)], i))
-        obj = mesh(
-            f"Shell_{piece:03d}", points, faces, shell, normals, None if glazed else tints, origin=origin
-        )
-        if glazed:
-            texcoords.append((0.5, 0.42))
-            add_uvs(obj, texcoords)
+        if kind in FRUIT_BODIES:
+            # The face is printed on the outside only. Lip and underside
+            # vertices are separate and all sample an unprinted candy colour.
+            texcoords[outer_vertex_count:] = [(0.125, 0.40)] * (len(points) - outer_vertex_count)
+        prefix = "Shell_Parasol_" if parasol else "Shell_"
+        obj = mesh(f"{prefix}{piece:03d}", points, faces, shell, normals, origin=origin)
+        add_uvs(obj, texcoords)
+        # Exterior, outer edge, and inset face use a shared batched draw.
+        cut = [0.] * outer_vertex_count + [1., 1., 2., 2.] * len(edge) + [2.]
+        for idx in edge:
+            cut[idx] = -1.  # Distance from the real fracture edge in the adjacent triangles.
+        obj.data.attributes.new("_CUT", "FLOAT", "POINT").data.foreach_set("value", cut)
+
+    intact = mesh("Coating_" + (section or "Intact"), skin_points, skin_faces,
+                  shell, skin_normals, origin=center)
+    add_uvs(intact, skin_uvs)
+    if parent is not None:
+        intact.parent = parent
+
+    if kind == "peach":
+        sculpt_fox = runpy.run_path(str(Path(__file__).parent / "sculpts/candy_fox.py"))["sculpt_fox"]
+        bpy.context.view_layer.update()
+        sculpt_fox(mesh, sphere_grid, add_uvs, blender, intact, center, core)
+        return
+    if not parasol:
+        secret_filling(body, center, core, kind)
+        return
 
     unit, faces = sphere_grid(38, 74)
-    pts = [center + (body(q) - center) * 0.944 for q in unit]
-    mesh("Core_Body", pts, faces, core, origin=center)
+    scale = 0.915
+    pts = [center + (body(q) - center) * scale for q in unit]
+    filling = mesh("Core_" + (section or "Body"), pts, faces, core, origin=center)
+    add_uvs(filling, [spherical_uv(q) for q in unit])
 
 
 def detail_curve(name, guide, mat, radius):
@@ -374,244 +407,235 @@ def detail_curve(name, guide, mat, radius):
     return mesh("Feature_" + name, pts, faces, mat)
 
 
-def surface_stroke(name, guide, mat, radius, lift=0.013):
-    def point(t):
-        p, n = skin_point(*guide(t))
-        return p + n * lift
-
-    return detail_curve(name, point, mat, radius)
-
-
-def leaves(prefix, position, radii, mat, directions):
-    for i, (dx, dy, dz) in enumerate(directions):
-        d = Vector((dx, dy, dz))
-        d.normalize()
-        a = (Vector((d.y, -d.x, 0)) if prefix == "TeaSprig" else Vector((d.z, 0, -d.x))).normalized()
-        b = d.cross(a).normalized()
-        # A thin pointed almond whose raised center catches a strip of light.
-        ellipsoid(
-            f"{prefix}_{i}",
-            Vector(position) + d * radii[1] * 0.8,
-            radii,
-            mat,
-            basis=(a, d, -b),
-            tweak=lambda p: (p.x * (1 - 0.34 * abs(p.y)), p.y, p.z + 0.22 * (1 - p.y * p.y)),
-        )
+def patch_point(body, longitude, height):
+    # Positions follow the modeled surface, including the lower frill.
+    ring = math.sqrt(1 - height * height)
+    q = Vector((math.sin(longitude) * ring, height, math.cos(longitude) * ring))
+    n = skin_normal(body, q)
+    a, b = tangent_axes(n)
+    return body(q), (a, b, n)
 
 
-def bunny_ear(sign, skin, lining):
-    tall = 0.98 if sign < 0 else 0.84
-    anchor = -0.43 if sign < 0 else 0.46
-
-    def path(t):
-        offset = (-0.18 * t + 0.046 * t * t) if sign < 0 else (0.49 * t * t + 0.015 * t)
-        return Vector((anchor + offset, 1.29 + tall * t, -0.093 + 0.062 * t - 0.10 * t * t))
-
-    def sculpt(name, mat, start, end, width, depth, front):
-        directions, faces = sphere_grid(28, 28)
-        out = []
-        for d in directions:
-            t = 0.5 + 0.5 * d.y
-            u = start + (end - start) * t
-            p = path(u)
-            tangent = (path(min(1, u + 0.001)) - path(max(0, u - 0.001))).normalized()
-            a = Vector((tangent.y, -tangent.x, 0)).normalized()
-            z = a.cross(tangent).normalized()
-            # Width varies slightly, giving the tilted tips a soft petal silhouette.
-            out.append(p + a * d.x * width * (0.93 + 0.12 * t) + z * (front + depth * d.z))
-        return mesh("Feature_" + name, out, faces, mat)
-
-    side = "Left" if sign < 0 else "Right"
-    sculpt(side + "Ear", skin, 0, 1, 0.225, 0.165, 0)
-    sculpt(side + "EarLining", lining, 0.20, 0.87, 0.110, 0.058, 0.118)
+def sticker(name, body, angle, y, scale, mat, lift=0.008):
+    p, basis = patch_point(body, angle, y)
+    return ellipsoid(name, p + basis[2] * lift, scale, mat, basis, resolution=(10, 20))
 
 
-def make_berry(red, seed, green):
-    o = Vector((-0.71, 1.52, 0.25))
-    yaxis = Vector((-0.34, 0.90, -0.02)).normalized()
-    zaxis = Vector((0, 0.022, 1)).normalized()
-    xaxis = yaxis.cross(zaxis).normalized()
-    zaxis = xaxis.cross(yaxis).normalized()
-    basis = (xaxis, yaxis, zaxis)
-    dims = (0.239, 0.258, 0.222)
-
-    def shape(d):
-        fat = 0.91 + 0.36 * d.y
-        return (d.x * fat, d.y - 0.040 * max(0, d.y) ** 8, d.z * fat)
-
-    ellipsoid("Strawberry", o, dims, red, basis=basis, tweak=shape, resolution=(24, 36))
-    berries, triangles = [], []
-    seed_sphere, seed_faces = sphere_grid(6, 8)
-    for row, (h, count) in enumerate(((-0.64, 6), (-0.19, 9), (0.26, 10), (0.63, 9))):
-        ring = math.sqrt(1 - h * h)
-        for i in range(count):
-            a = TAU * (i + (row % 2) * 0.5) / count
-            d = Vector((ring * math.sin(a), h, ring * math.cos(a)))
-            p = o + sum((v * r * s for v, r, s in zip(basis, dims, shape(d))), Vector())
-            n = sum((v * s for v, s in zip(basis, d)), Vector()).normalized()
-            right, up = tangent_axes(n)
-            start = len(berries)
-            for u in seed_sphere:
-                berries.append(p + n * 0.003 + right * 0.011 * u.x + up * 0.022 * u.y + n * 0.006 * u.z)
-            triangles.extend(tuple(start + j for j in f) for f in seed_faces)
-    mesh("Feature_BerrySeeds", berries, triangles, seed)
-    leaves(
-        "Calyx",
-        o + yaxis * 0.243,
-        (0.060, 0.121, 0.022),
-        green,
-        [
-            (0.92, -0.25, 0.35),
-            (-0.4, -0.32, 0.9),
-            (-0.9, -0.2, -0.4),
-            (0.16, 0.05, -0.98),
-            (0.4, 0.70, 0.12),
-        ],
-    )
-    detail_curve(
-        "FruitStem", lambda t: o + yaxis * (0.24 + t * 0.09) + xaxis * 0.025 * t * t, green, 0.017
-    )
+def tilted(sign, lean):
+    up = Vector((sign * math.sin(lean), math.cos(lean), 0))
+    return (Vector((up.y, -up.x, 0)), up, Vector((0, 0, 1)))
 
 
-def cat_ear(sign, skin, lining):
-    # Taper the rounded ear toward its tip with a wider, embedded root.
-    def build(name, mat, x, base, w, h, depth, forward):
-        ds, faces = sphere_grid(28, 30)
-        pts = []
-        for d in ds:
-            t = 0.5 + 0.5 * d.y
-            span = 1.23 - 0.91 * t
-            pts.append(
-                Vector(
-                    (
-                        sign * (x + 0.16 * t) + w * d.x * span,
-                        base + h * t,
-                        forward + 0.008 * t + depth * d.z * span,
-                    )
-                )
-            )
-        mesh("Feature_" + name, pts, faces, mat)
+def sea_slug_details(shell, cream, eye, pink):
+    # Two clubbed rhinophores at the front and the feathered gill rosette on the back.
+    for side in (-1, 1):
+        base = Vector((side * 0.43, 1.27, 0.40))
+        basis = tilted(side, 0.27 if side == 1 else 0.45)
+        ellipsoid(f"Rhinophore_{side}", base, (0.12, 0.30, 0.12), cream, basis)
+        ellipsoid(f"BerryClub_{side}", base + basis[1] * 0.23, (0.157, 0.235, 0.142),
+                  shell, basis, tweak=lambda d: (d.x * (0.83 + 0.17 * d.y), d.y, d.z))
+        sticker(f"Eye_{side}", sea_slug, side * 0.35, 0.25, (0.070, 0.090, 0.043), eye)
+        sticker(f"EyeLight_{side}", sea_slug, side * 0.35 - 0.017, 0.29,
+                (0.017, 0.018, 0.010), cream, 0.044)
+        sticker(f"Blush_{side}", sea_slug, side * 0.63, 0.083,
+                (0.115, 0.045, 0.014), pink)
+    def smile(t):
+        p, (_, _, n) = patch_point(sea_slug, (t - 0.5) * 0.20, 0.18 - 0.052 * math.sin(math.pi * t))
+        return p + n * 0.015
+    detail_curve("CurledSmile", smile, eye, 0.014)
+    for i, direction in enumerate(((-0.40, 0.81, -0.42), (0.21, 0.78, -0.55), (0.63, 0.75, -0.04))):
+        d = Vector(direction).normalized()
+        a, b = tangent_axes(d)
+        ellipsoid(f"GillPlume_{i}", Vector((0, 1.05, -0.59)) + d * 0.20,
+                  (0.125, 0.29, 0.08), cream, (a, d, -b),
+                  tweak=lambda p: (p.x * (1 + 0.13 * math.cos(12 * p.y)), p.y, p.z))
 
-    side = "Left" if sign < 0 else "Right"
-    build(side + "Ear", skin, 0.63, 1.13, 0.45, 0.79, 0.27, -0.02)
-    build(side + "EarLining", lining, 0.66, 1.40, 0.215, 0.385, 0.105, 0.113)
+
+def capybara_details(shell, cream, eye):
+    golden = material("Biscuit muzzle", "E9B880", 0.5)
+    dark = material("Toasted ear inset", "AA6447", 0.54)
+    for side in (-1, 1):
+        axis = tilted(side, 0.44)
+        ear = Vector((side * 0.62, 1.51, 0.14))
+        ellipsoid(f"LoafEar_{side}", ear, (0.155, 0.225, 0.107), shell, axis)
+        ellipsoid(f"EarInset_{side}", ear + Vector((0, 0.034, 0.077)),
+                  (0.084, 0.13, 0.045), dark, axis, resolution=(10, 18))
+        def sleepy_eye(t, side=side):
+            p, (_, _, n) = patch_point(loaf, side * (0.42 + 0.26 * t),
+                                       0.38 - 0.035 * math.sin(t * math.pi))
+            return p + n * 0.019
+        detail_curve(f"SleepyEye_{side}", sleepy_eye, eye, 0.028)
+        for z in (-0.57, 0.75):
+            ellipsoid(f"Paw_{side}_{z}", (side * 0.63, 0.17, z),
+                      (0.225, 0.146, 0.28), golden)
+    # A capybara's long, blunt muzzle is visible in profile as well as from the front.
+    ellipsoid("BluntMuzzle", (0, 0.78, 1.07), (0.49, 0.30, 0.26), golden,
+              tweak=lambda d: tuple(rounded_coord(v, 0.82) for v in d))
+    for side in (-1, 1):
+        ellipsoid(f"Nostril_{side}", (side * 0.196, 0.89, 1.309), (0.056, 0.029, 0.015),
+                  eye, tilted(side, -0.3), resolution=(8, 14))
+    detail_curve("Philtrum", lambda t: Vector((0, 0.81 - 0.14 * t, 1.334 - 0.014 * t)), dark, 0.014)
+    for side in (-1, 1):
+        detail_curve(f"Lip_{side}", lambda t, side=side: Vector((side * t * 0.22,
+                     0.68 - 0.028 * math.sin(math.pi * t), 1.322 - 0.030 * t * t)), dark, 0.014)
+    ellipsoid("MilkTooth", (-0.04, 0.646, 1.312), (0.039, 0.036, 0.016), cream,
+              tweak=lambda d: tuple(rounded_coord(v, 0.65) for v in d), resolution=(8, 12))
 
 
-def features(kind):
-    berry = kind == "berry"
-    cat = kind == "matcha"
-    eye = material("Glossy cocoa", "402723", 0.18)
-    glint = material("Eye catchlight", "FFF2CA", 0.22)
-    blush = material("Apricot blush", "FF8C9B" if berry else ("EDAC89" if cat else "EF946F"), 0.43)
-    freckle = material("Cheek freckles", "FCBDC1" if berry else "FADEB6", 0.39)
-    skin = material(
-        "Soft ears and paws", {"berry": "FFC0CE", "matcha": "BBD68F", "custard": "F3B461"}[kind]
-    )
-    lining = material(
-        "Velour ear inset", {"berry": "F290AC", "matcha": "E7B59A", "custard": "BC794F"}[kind], 0.43
-    )
-    stripe = material("Tea leaf", "76985F" if cat else "81A859", 0.37)
-    for s in (-1, 1):
-        if berry:
-            bunny_ear(s, skin, lining)
-        elif cat:
-            cat_ear(s, skin, lining)
-        else:
-            loc = Vector((s * 0.77, 1.43, -0.035))
-            ellipsoid(f"RoundEar_{s}", loc, (0.303, 0.302, 0.206), skin)
-            ellipsoid(
-                f"RoundEarLining_{s}",
-                loc + Vector((s * 0.008, 0.012, 0.158)),
-                (0.193, 0.184, 0.081),
-                lining,
-            )
-
-        # Properly offset details follow the surface instead of intersecting its sides.
-        x, h = s * 0.38, 0.88
-        p, n = skin_point(x, h)
-        a, b = tangent_axes(n)
-        ellipsoid(f"Eye_{s}", p + n * 0.028, (0.077, 0.089, 0.037), eye, (a, b, n))
-        ellipsoid(
-            f"EyeLight_{s}",
-            p + n * 0.062 - a * 0.016 + b * 0.027,
-            (0.017, 0.021, 0.009),
-            glint,
-            (a, b, n),
-        )
-        surface_oval(f"Cheek_{s}", s * 0.66, 0.714, (0.152, 0.067, 0.020), blush, 0.006)
+def frog_details(cream, eye, pink):
+    moss = material("Tea green", "A3C989", 0.44)
+    toe = material("Pistachio toes", "C6D69A", 0.53)
+    for side in (-1, 1):
+        socket = Vector((side * 0.59, 1.10, 0.41))
+        ellipsoid(f"EyeMound_{side}", socket, (0.33, 0.34, 0.25), moss)
+        ellipsoid(f"EyeRim_{side}", socket + Vector((0, 0.036, 0.198)),
+                  (0.212, 0.210, 0.073), cream)
+        ellipsoid(f"Pupil_{side}", socket + Vector((0, 0.045, 0.252)),
+                  (0.124, 0.108, 0.040), eye)
+        ellipsoid(f"EyeLight_{side}", socket + Vector((-0.04, 0.082, 0.288)),
+                  (0.029, 0.026, 0.008), cream, resolution=(8, 14))
+        sticker(f"Cheek_{side}", rain_frog, side * 0.68, 0.07, (0.132, 0.054, 0.018), pink)
+        ellipsoid(f"FoldedLeg_{side}", (side * 0.99, 0.31, -0.16),
+                  (0.30, 0.24, 0.48), moss)
         for i in range(3):
-            surface_oval(
-                f"Freckle_{s}_{i}",
-                s * (0.63 + 0.045 * (i % 2) - 0.027 * (i // 2)),
-                0.716 + 0.022 * (i // 2),
-                (0.012, 0.011, 0.006),
-                freckle,
-                0.026,
-            )
-        surface_oval(f"Paw_{s}", s * 0.72, 0.281, (0.237, 0.145, 0.113), skin, 0.037)
-    nose = material("Rose cocoa nose", "AD6471" if berry else "956954", 0.33)
-    surface_oval("ButtonNose", 0, 0.806, (0.052, 0.035, 0.020), nose, 0.020)
-    for s in (-1, 1):
-        surface_stroke(
-            f"Smile_{s}",
-            lambda t, s=s: (s * 0.090 * t, 0.792 - 0.061 * math.sin(math.pi * t * 0.77)),
-            eye,
-            0.014,
-        )
-    if berry:
-        make_berry(
-            material("Wild strawberry", "ED505B", 0.26), material("Seed glints", "FFD9A0", 0.4), stripe
-        )
-    if cat:
-        for s in (-1, 1):
-            for i in range(2):
-                surface_stroke(
-                    f"Whisker_{s}_{i}",
-                    lambda t, s=s, i=i: (
-                        s * (0.68 + 0.18 * t),
-                        0.76 + 0.068 * i + (0.023 + 0.018 * i) * t,
-                    ),
-                    stripe,
-                    0.013,
-                )
-        for i in (-1, 0, 1):
-            surface_stroke(
-                f"ForeheadStripe_{i}",
-                lambda t, i=i: (i * (0.134 + 0.035 * t), 1.16 + 0.041 * abs(i) + 0.206 * t),
-                stripe,
-                0.032 if i else 0.039,
-                0.007,
-            )
-        leaves(
-            "TeaSprig",
-            (0.35, 1.50, 0.072),
-            (0.092, 0.184, 0.028),
-            stripe,
-            [(0.67, 0.63, 0.39), (-0.8, 0.55, 0.11)],
-        )
-    if kind == "custard":
-        cream = material("Vanilla muzzle", "FFDEA4")
-        for s in (-1, 1):
-            # Soft cheek-muzzle pads under the upper lip.
-            surface_oval(f"Muzzle_{s}", s * 0.060, 0.777, (0.091, 0.064, 0.012), cream, 0.005)
-        # One warm yellow butter pat identifies the pudding-inspired design.
-        bpy.ops.mesh.primitive_cube_add(size=1, location=blender(Vector((0.33, 1.535, 0.08))))
-        obj = bpy.context.object
-        obj.name = "Feature_ButterPat"
-        obj.dimensions = (0.33, 0.27, 0.121)
-        bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-        obj.rotation_euler = (0.095, -0.21, 0.23)
-        bevel = obj.modifiers.new("Rounded softened edges", "BEVEL")
-        bevel.width = 0.052
-        bevel.segments = 4
-        bpy.context.view_layer.objects.active = obj
-        bpy.ops.object.modifier_apply(modifier=bevel.name)
-        obj.data.materials.append(material("Honey butter", "FFF1A3", 0.30))
-        normals = obj.modifiers.new("Smooth bevels", "WEIGHTED_NORMAL")
-        bpy.ops.object.modifier_apply(modifier=normals.name)
+            ellipsoid(f"Toe_{side}_{i}", (side * (0.72 + i * 0.11), 0.12,
+                                           0.61 + 0.08 * math.sin(i * math.pi * 0.5)),
+                      (0.088, 0.064, 0.175), toe, resolution=(8, 16))
+    def smile(t):
+        p, (_, _, n) = patch_point(rain_frog, (t - 0.5) * 1.14, 0.10 + 0.16 * (2 * t - 1) ** 2)
+        return p + n * 0.016
+    detail_curve("WideSmile", smile, eye, 0.018)
 
 
-def studio_preview(preview, thumbnail):
+
+# The thin brim is a closed surface, with its own edible filling and peelable chips.
+# Tilt it behind the frog's eyes so the lower rim is visible from the front.
+def parasol(q):
+    tilt = -0.17
+    x = 1.01 * (q.x * (1 - 0.12 * max(0, q.y)) - 0.10 * max(0, q.y))
+    y = q.y * (0.49 if q.y > 0 else 0.14)
+    z = 0.74 * q.z * (1 - 0.12 * max(0, q.y))
+    return Vector((-0.13 + x * math.cos(tilt) + y * math.sin(tilt),
+                   1.417 - x * math.sin(tilt) + y * math.cos(tilt), -0.25 + z))
+
+
+def fruit_leaf(name, origin, angle, length, width, lift, arch, mat):
+    # A folded blade has a ridge and a visible underside when the toy is turned.
+    outward = Vector((math.cos(angle), 0, math.sin(angle)))
+    side = Vector((-outward.z, 0, outward.x))
+    points = [origin.copy()]
+    faces = []
+    sections = 13
+    for j in range(1, sections):
+        t = j / sections
+        breadth = width * math.sin(t * math.pi)**0.78 * (1 - 0.18*t)
+        ridge = origin + length*t*outward + 0.10*length*t*t*side
+        ridge += (lift*t + arch*math.sin(t*math.pi))*UP
+        points.extend((ridge + breadth*(side - 0.44*UP), ridge, ridge - breadth*(side + 0.73*UP),
+                       ridge - 0.035*math.sin(t*math.pi)*UP))
+        row = len(points) - 4
+        for k in range(4):
+            nxt = (k + 1) % 4
+            if j == 1:
+                faces.append((0, row + k, row + nxt))
+            else:
+                faces.append((row-4 + k, row + k, row + nxt, row-4 + nxt))
+    tip = len(points)
+    points.append(origin + length*outward + 0.10*length*side + lift*UP)
+    for k in range(4):
+        faces.append((tip-4 + k, tip, tip-4 + (k + 1) % 4))
+    return mesh("Feature_" + name, points, faces, mat)
+
+
+def fruit_details(kind):
+    top = FRUIT_BODIES[kind](UP)
+    if kind == "strawberry":
+        green = material("Strawberry calyx", "83BC73", 0.62)
+        for k in range(7):
+            angle = TAU*k/7 + 0.15
+            length = 0.53 + 0.08*math.cos(2*angle)
+            fruit_leaf(f"Sepal_{k}", top + 0.045*UP, angle, length, 0.100,
+                       -0.105 + 0.10*math.sin(3*angle), 0.085, green)
+        detail_curve("StrawberryStem", lambda t: top + Vector((0.11*t, 0.02 + 0.21*t, -0.07*t*t)), green, 0.052)
+    elif kind == "mandarin":
+        green = material("Mandarin leaf", "87BC7C", 0.63)
+        sepals = material("Citrus calyx", "ADBF75", 0.62)
+        for k in range(5):
+            fruit_leaf(f"Calyx_{k}", top + 0.010*UP, TAU*k/5 + 0.4, 0.225, 0.062, 0.057, 0.025, sepals)
+        detail_curve("MandarinStem", lambda t: top + Vector((0.085*t, 0.21*t, -0.045*t)), sepals, 0.047)
+        fruit_leaf("CitrusLeaf", top + Vector((0.075, 0.175, -0.042)), -0.28, 0.84, 0.185, 0.10, 0.14, green)
+    else:
+        stalk = material("Pear drop stem", "C2CB79", 0.48)
+        mint = material("Mint candy leaf", "89D59A", 0.48)
+        vein = material("Mint piping", "DCE5A3", 0.55)
+        def peach_stem(t):
+            # The stem and leaf leave together with the supporting chip.
+            u = 1.6*t - 0.6
+            return top + Vector((-0.075*u, 0.02 + 0.28*u, -0.045*max(0, u)**2))
+        detail_curve("PeachStem", peach_stem, stalk, 0.053)
+        # A single puffed mint leaf, molded in relief on both sides.
+        along = Vector((0.89, 0.44, -0.10)).normalized()
+        across = Vector((-0.40, 0.78, -0.42))
+        normal = along.cross(across).normalized()
+        across = normal.cross(along).normalized()
+        base = peach_stem(.88)
+        middle = base + along * .26
+        def leaf_outline(d):
+            return (d.x, d.y * (1 + .32*d.x) + .20 * (1-d.x*d.x), d.z)
+        ellipsoid("MintLeaf", middle, (.275, .115, .041), mint,
+                  (along, across, normal), leaf_outline)
+        def vein_line(t):
+            u = -0.92 + 1.7*t
+            arch = 1 - u*u
+            return middle + along*(.275*u) + across*(.018*arch) + normal*(.041*math.sqrt(arch))
+        detail_curve("LeafVein", vein_line, vein, .006)
+
+
+def features(kind, shell):
+    if kind in FRUIT_BODIES:
+        fruit_details(kind)
+        return
+    eye = material("Dark chocolate", "3C2928", 0.34)
+    cream = material("Milk ivory", "FFEDD3", 0.44)
+    blush = material("Guava glaze", "F39198" if kind == "berry" else "EDAE89", 0.50)
+    if kind == "berry":
+        sea_slug_details(shell, cream, eye, blush)
+    elif kind == "custard":
+        capybara_details(shell, cream, eye)
+    else:
+        frog_details(cream, eye, blush)
+
+
+def anchor_features():
+    # Each modeled decoration belongs to a particular body chip. Group the
+    # parts of a layered decoration so a pupil cannot outlive its eye mound.
+    features = {o.name.removeprefix("Feature_"): o for o in bpy.context.scene.objects
+                if o.name.startswith("Feature_")}
+    chips = [o for o in bpy.context.scene.objects if o.name.removeprefix("Shell_").isdigit()
+             and o.name.startswith("Shell_")]
+    for name, obj in features.items():
+        part, _, suffix = name.partition("_")
+        side = suffix.split("_")[0]
+        if part in ("Nostril", "Philtrum", "Lip", "MilkTooth"):
+            anchor = features["BluntMuzzle"]
+        elif part == "EarInset":
+            anchor = features["LoafEar_" + side]
+        elif part in ("EyeRim", "Pupil") or (part == "EyeLight" and "EyeMound_" + side in features):
+            anchor = features["EyeMound_" + side]
+        elif part in ("EyeLight", "BerryClub", "Toe"):
+            base = {"EyeLight": "Eye", "BerryClub": "Rhinophore", "Toe": "FoldedLeg"}[part]
+            anchor = features[base + "_" + side]
+        elif part in ("MintLeaf", "LeafVein"):
+            anchor = features["PeachStem"]
+        elif part in ("Sepal", "Calyx", "CitrusLeaf"):
+            anchor = features["StrawberryStem" if part == "Sepal" else "MandarinStem"]
+        else:
+            anchor = obj
+        nearest = min(chips, key=lambda chip: (chip.location - anchor.location).length_squared)
+        obj["shellAnchor"] = nearest.name
+
+
+def studio_preview(preview, thumbnail, wechat_thumbnail, kind):
     scene = bpy.context.scene
     # Both representations are present in the exported asset. Studio views use
     # only the continuous coating, just like the game's unbroken toy.
@@ -624,7 +648,10 @@ def studio_preview(preview, thumbnail):
         for v in obj.data.vertices
     ]
     scene.world = bpy.data.worlds.new("Studio light")
-    scene.world.color = (0.48, 0.48, 0.48)
+    # Keep the hand-coloured candy bands legible on 40px shelf thumbnails.
+    scene.view_settings.view_transform = "Khronos PBR Neutral"
+    scene.view_settings.exposure = 0.30
+    scene.world.color = (0.80, 0.80, 0.80)
     scene.render.engine = "CYCLES"
     scene.cycles.samples = 12
     scene.cycles.use_denoising = True
@@ -663,8 +690,8 @@ def studio_preview(preview, thumbnail):
     if preview:
         scene.render.filepath = str(preview)
         bpy.ops.render.render(write_still=True)
-    if thumbnail:
-        # Center the actual projected silhouette; bear and cat are shorter than the bunny.
+    if thumbnail or wechat_thumbnail:
+        # Center the full silhouette, including the rhinophores, feet or mushroom brim.
         floor.hide_render = True
         scene.render.film_transparent = True
         orientation = cam.rotation_euler.to_quaternion()
@@ -682,36 +709,67 @@ def studio_preview(preview, thumbnail):
         scene.render.image_settings.file_format = "WEBP"
         scene.render.image_settings.color_mode = "RGBA"
         scene.render.image_settings.quality = 94
-        scene.render.filepath = str(thumbnail)
-        bpy.ops.render.render(write_still=True)
+        bpy.ops.render.render()
+        render = bpy.data.images["Render Result"]
+        if thumbnail:
+            render.save_render(str(thumbnail), scene=scene)
+        if wechat_thumbnail:
+            # Mini-game cards display this image at roughly 40 CSS pixels.
+            scene.render.resolution_percentage = 50
+            scene.render.image_settings.file_format = "PNG"
+            scene.render.image_settings.color_depth = "8"
+            scene.render.filepath = str(wechat_thumbnail)
+            bpy.ops.render.render(write_still=True)
 
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--toy", choices=BODIES)
     parser.add_argument("--preview-dir", type=Path)
     parser.add_argument("--thumb-dir", type=Path)
+    parser.add_argument("--wechat-thumb-dir", type=Path)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
     OUT.mkdir(parents=True, exist_ok=True)
-    for kind, (_, _, inside) in PALETTES.items():
+    for kind in ([args.toy] if args.toy else BODIES):
         bpy.ops.wm.read_factory_settings(use_empty=True)
-        shell = material("Tinted wax coating", "FFFFFF", 0.33, tinted=kind != "custard")
-        core = material("Soft filling", inside, 0.48)
-        make_shell(kind, shell, core)
-        features(kind)
+        shell = material("Candy coating", "FFFFFF", 0.44, image=ART / (kind + ".jpg"))
+        filling_image = "peach-fox.jpg" if kind == "peach" else kind + "-secret.jpg"
+        core = material("Soft filling", "FFFFFF", 0.57, image=ART / filling_image)
+        if kind == "matcha":
+            intact = bpy.data.objects.new("Coating_Intact", None)
+            bpy.context.collection.objects.link(intact)
+            make_shell(rain_frog, shell, core, kind=kind, section="Body", count=36, parent=intact)
+            cap_filling = material("Pistachio parasol cream", "D8E9A2", 0.55)
+            make_shell(parasol, shell, cap_filling, kind=kind, section="Parasol", count=18, parent=intact)
+            # A permanent soft stalk overlaps both fillings; its own section keeps
+            # a pinch on the stalk from peeling a distant body or parasol chip.
+            unit, faces = sphere_grid(20, 32)
+            stem_center = Vector((-.075, 1.155, -.18))
+            stalk = [stem_center + Vector((.165*q.x - .024*q.y, .565*q.y, .16*q.z))
+                     for q in unit]
+            mesh("Core_Stem", stalk, faces, material("Mint lotus stalk", "A6CD87", .57), origin=stem_center)
+        else:
+            make_shell(BODIES[kind], shell, core, kind=kind)
+        features(kind, shell)
+        anchor_features()
         bpy.ops.export_scene.gltf(
             filepath=str(OUT / (kind + ".glb")),
             export_format="GLB",
             export_yup=True,
+            export_extras=True,
+            export_attributes=True,
             export_animations=False,
             export_texcoords=True,
         )
-        if args.preview_dir or args.thumb_dir:
-            for folder in (args.preview_dir, args.thumb_dir):
+        if args.preview_dir or args.thumb_dir or args.wechat_thumb_dir:
+            for folder in (args.preview_dir, args.thumb_dir, args.wechat_thumb_dir):
                 if folder:
                     folder.mkdir(parents=True, exist_ok=True)
             studio_preview(
                 args.preview_dir / (kind + ".png") if args.preview_dir else None,
                 args.thumb_dir / (kind + ".webp") if args.thumb_dir else None,
+                args.wechat_thumb_dir / (kind + ".png") if args.wechat_thumb_dir else None,
+                kind,
             )
 
 

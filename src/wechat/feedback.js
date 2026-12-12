@@ -1,7 +1,9 @@
-import {gestureSamples, levels, intervals} from '../sound.js';
+import {createToyMusic} from '../toy-music.js';
+import {gestureSamples, levels, takeGesture} from '../sound.js';
 import {createHaptics} from '../haptics.js';
 
 export function createWechatFeedback(wx, now = Date.now) {
+  const music = createToyMusic(() => wx.createInnerAudioContext?.());
   const voices = new Set(), samples = new Map(), last = new Map();
   let context, attempted = false, synthSupported = true, sound = true;
   const haptics = createHaptics(wx.vibrateShort ? pattern => {
@@ -11,6 +13,7 @@ export function createWechatFeedback(wx, now = Date.now) {
 
   function unlock() {
     if (!sound) return;
+    music.unlock();
     if (!attempted) {
       attempted = true;
       try { context = wx.createWebAudioContext?.(); } catch { /* Use packaged samples. */ }
@@ -97,11 +100,9 @@ export function createWechatFeedback(wx, now = Date.now) {
   function play(kind, strength, pan, toy, source) {
     haptics.play(kind, strength, source);
     if (!sound || !Object.prototype.hasOwnProperty.call(levels, kind) || voices.size >= 8) return;
-    const time = now();
-    if (time - (last.get(kind) ?? -Infinity) < intervals[kind] * 1000) return;
-    last.set(kind, time);
     const force = Number.isFinite(strength) ? Math.max(0, Math.min(1, strength)) : .6;
-    const tier = kind !== 'crack' || force < .4 ? 0 : force < .72 ? 1 : 2;
+    const tier = takeGesture(last, now() / 1000, kind, force);
+    if (tier < 0) return;
     const key = [toy, kind, tier].join('-'), volume = .78 * levels[kind] * (.39 + .61 * force);
     if (!synthesize(key, kind, tier, toy, volume, pan)) playFile(key, volume);
   }
@@ -110,10 +111,11 @@ export function createWechatFeedback(wx, now = Date.now) {
     for (const finish of [...voices]) { try { finish(true); } catch { /* Already interrupted. */ } }
     last.clear();
   }
-  function stop() { silence(); haptics.stop(); }
-  return {play, unlock, stop, haptics, setSound(value) { sound = value; if (!sound) silence(); },
+  function stop() { silence(); haptics.stop(); music.stop(); }
+  return {play, unlock, stop, haptics, finish: music.finish, setSound(value) { sound = value; music.setSound(value); if (!sound) silence(); },
     dispose() {
       stop();
+      music.dispose();
       samples.clear();
       try { context?.close?.()?.catch?.(() => {}); } catch { /* The system already closed it. */ }
     }};

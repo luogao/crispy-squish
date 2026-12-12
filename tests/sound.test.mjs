@@ -66,6 +66,9 @@ test('ASMR gesture synthesis, stereo position, interruption and mute', {timeout:
         r[kind] = await render(s => s.play(kind, 1, -1, 'berry'));
       }
       r.right = await render(s => s.play('crack', 1, 1, 'berry'));
+      r.reveal = await render(s => s.finish());
+      r.mutedReveal = await render(s => { s.setEnabled(false); s.finish(); });
+      r.stoppedReveal = await render((s, env) => { s.finish(); env.time(.040); s.stop(); });
       r.light = await render(s => s.play('crack', 0.24, -1, 'berry'));
       for (const id of ['custard','matcha']) r[id] = await render(s => s.play('rub', 1, -1, id));
       r.mute = await render(s => { s.play('crack', 1); s.setEnabled(false); s.play('rub', 1); });
@@ -110,6 +113,12 @@ test('ASMR gesture synthesis, stereo position, interruption and mute', {timeout:
         s.beginTouch(); s.unlock(); s.play('soft',1,-1); s.play('rub'); s.play('release');
         s.endTouch(); await env.activate();
       }, true);
+      r.pinch = await render((s, env) => {
+        s.play('crack', .22);
+        env.time(.014);
+        s.play('crack', .91);
+        s.play('crack', .91);
+      });
       r.stress = await render((s, env) => {
         for (let i = 0; i < 90; i++) {
           env.time(i * 0.001);
@@ -129,6 +138,10 @@ test('ASMR gesture synthesis, stereo position, interruption and mute', {timeout:
     assert.ok(results.crack.tailSq > 0.02 && results.light.tailSq === 0);
     assert.notEqual(results.custard.leftSq, results.matcha.leftSq);
     assert.notEqual(results.soft.leftSq, results.rub.leftSq);
+    assert.equal(results.reveal.sources, 1);
+    assert.ok(results.reveal.peak > .02 && results.reveal.peak < .3);
+    assert.equal(results.mutedReveal.sources, 0);
+    assert.equal(results.stoppedReveal.tailSq, 0);
     assert.equal(results.mute.peak, 0);
     assert.equal(results.stop.tailSq, 0);
     assert.equal(results.interrupted.peak, 0);
@@ -146,6 +159,7 @@ test('ASMR gesture synthesis, stereo position, interruption and mute', {timeout:
     assert.equal(results.touchWakingAtLift.peak, results.right.peak);
     assert.equal(results.touchSoft.sources, 1);
     assert.equal(results.touchSoft.peak, results.soft.peak, 'soft contact survives the release');
+    assert.equal(results.pinch.sources, 2, 'one quiet score and one real snap');
     assert.ok(results.stress.sources <= 8 && results.stress.peak < 0.9);
     console.log('ASMR DSP', JSON.stringify(Object.fromEntries(Object.entries(results).map(([id,r]) => [
       id,{peak: +r.peak.toFixed(3), leftRightDb: +(10*Math.log10(r.leftSq/r.rightSq)).toFixed(1), tail: +r.tailSq.toFixed(3), voices:r.sources},

@@ -1,11 +1,11 @@
 // A DOM-free test host. Transfer the real WebGL drawing canvas back to the page
 // compositor, so screenshots exercise the same game.js that ships to WeChat.
 self.onmessage = async ({data}) => {
-  const {surface, modules, base} = data;
+  const {surface, modules, base, stored = {}} = data;
   const notify = (type, value) => self.postMessage({type, value});
   self.addEventListener('error', event => notify('fault', event.message));
   self.addEventListener('unhandledrejection', event => notify('fault', String(event.reason?.stack || event.reason)));
-  const listeners = new Map(), mounted = new Set(), storage = new Map();
+  const listeners = new Map(), mounted = new Set(), storage = new Map(Object.entries(stored));
   const info = {windowWidth:390, windowHeight:760, pixelRatio:1, screenWidth:390, screenHeight:760,
     platform:'android', system:'Android', language:'zh_CN', version:'8.0', SDKVersion:'3.7.0',
     safeArea:{left:0, top:24, right:390, bottom:740, width:390, height:716}};
@@ -39,7 +39,7 @@ self.onmessage = async ({data}) => {
   }
   const originalText = OffscreenCanvasRenderingContext2D.prototype.fillText;
   OffscreenCanvasRenderingContext2D.prototype.fillText = function(value,...args) {
-    if (/^(?:已捏 |脆壳 \d|加载失败|草莓兔兔 ·|布丁小熊 ·|抹茶团子猫 ·)/.test(value)) notify('hud',value);
+    if (/^(?:已捏 |脆壳 \d|加载失败|逛货架$|收起货架$|点一下|按住|继续捏|剩下|剥开|桃子|送好友|按住玩具|继续按住|分享同款|烤糖水豚 ·|红草莓 ·)/.test(value)) notify('hud',value);
     return originalText.call(this,value,...args);
   };
   const fs = {readFile({filePath,success,fail}) {
@@ -52,6 +52,9 @@ self.onmessage = async ({data}) => {
     getWindowInfo: () => info, getSystemInfoSync: () => info, getDeviceInfo: () => info,
     getAppBaseInfo: () => info, getPerformance: () => performance,
     getMenuButtonBoundingClientRect: () => ({top:28, bottom:60, left:285, right:380}),
+    getLaunchOptionsSync: () => ({query:{}}),
+    shareAppMessage(card) { notify('shareCard',card); },
+    showShareMenu(options) { notify('shareMenu',options.menus); },
     createCanvas() { if (first) { first = false; return surface; } return new OffscreenCanvas(1,1); },
     createOffscreenCanvas({width,height}) { return new OffscreenCanvas(width,height); },
     createInnerAudioContext() {
@@ -71,7 +74,7 @@ self.onmessage = async ({data}) => {
     showModal(opt) { lastModal=opt; notify('modal', opt.content); }, showToast(opt) { notify('toast', opt.title); },
     loadSubpackage({name,success}) { mounted.add(name); notify('subpackage',name); queueMicrotask(success); return {}; }
   };
-  for (const event of ['TouchStart','TouchMove','TouchEnd','TouchCancel','WindowResize','Hide','Show',
+  for (const event of ['TouchStart','TouchMove','TouchEnd','TouchCancel','WindowResize','Hide','Show','ShareAppMessage',
     'AudioInterruptionBegin','AudioInterruptionEnd','MemoryWarning','Error','WebGLContextLost','WebGLContextRestored']) {
     const handlers = new Set();
     listeners.set(event, handlers);
@@ -90,7 +93,8 @@ self.onmessage = async ({data}) => {
   };
   self.wx = wx;
   self.GameGlobal = self;
-  self.onmessage = ({data:{event, point}}) => {
+  const activeTouches = new Map();
+  self.onmessage = ({data:{event, points = [], query}}) => {
     if (event === 'LoseContext') {
       loseContext = (surface.getContext('webgl2') || surface.getContext('webgl')).getExtension('WEBGL_lose_context');
       loseContext.loseContext();
@@ -98,8 +102,19 @@ self.onmessage = async ({data}) => {
     }
     if (event === 'RestoreContext') { loseContext.restoreContext(); return; }
     if (event === 'ConfirmModal') { lastModal?.success?.({confirm:true}); return; }
-    const changedTouches = point ? [{identifier:1,clientX:point[0],clientY:point[1],pageX:point[0],pageY:point[1]}] : [];
-    for (const fn of listeners.get(event) || []) fn({changedTouches,touches: /Start|Move/.test(event) ? changedTouches : []});
+    const changedTouches = points.map(([x,y,identifier = 1]) => ({
+      identifier,clientX:x,clientY:y,pageX:x,pageY:y
+    }));
+    for (const touch of changedTouches) {
+      if (event === 'TouchStart' || event === 'TouchMove') activeTouches.set(touch.identifier,touch);
+      else activeTouches.delete(touch.identifier);
+    }
+    if (event === 'Hide' || event === 'AudioInterruptionBegin' || (event === 'TouchCancel' && !points.length)) activeTouches.clear();
+    for (const fn of listeners.get(event) || []) {
+      if (event === 'Show') fn({query:query || {}});
+      else if (event === 'ShareAppMessage') notify('menuCard', fn());
+      else fn({changedTouches,touches:[...activeTouches.values()]});
+    }
   };
   try { require('./game.js'); } catch (error) { notify('fault', String(error.stack || error)); }
 };

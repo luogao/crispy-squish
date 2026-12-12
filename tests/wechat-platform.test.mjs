@@ -31,7 +31,7 @@ test('WeChat installs the screen canvas first and uses current logical dimension
   screen.windowWidth = 844;
   host.getWindowInfo();
   assert.equal(host.canvas.getBoundingClientRect().width, 844);
-  const str = '草莓兔兔 🍓';
+  const str = '莓浪海兔 🍓';
   assert.equal(new root.TextDecoder().decode(new TextEncoder().encode(str)), str);
   const abort = new root.AbortController();
   let calls = 0;
@@ -133,10 +133,11 @@ test('native subpackages load every mesh and texture, retry failures and reopen 
       return {
         set src(path) {
           images.push(path);
-          readFile(join(dir, path)).then(png => {
-            assert.deepEqual([...png.subarray(0, 4)], [137, 80, 78, 71]);
+          readFile(join(dir, path)).then(jpeg => {
+            assert.equal(jpeg.readUInt16BE(0), 0xffd8);
+            assert.equal(jpeg.readUInt16BE(jpeg.length - 2), 0xffd9);
             if (failTexture) return this.onerror();
-            this.width = png.readUInt32BE(16);
+            this.width = this.height = 512; // Native decoding is covered by the WebGL host test.
             this.onload();
           });
         }
@@ -159,8 +160,16 @@ test('native subpackages load every mesh and texture, retry failures and reopen 
   failTexture = false;
   const custard = await load('custard');
   assert.ok(custard.getObjectByName('Coating_Intact').material.map.image.width > 0);
-  assert.deepEqual(images, ['toys/custard/image-0.png', 'toys/custard/image-0.png']);
+  assert.ok(custard.getObjectByName('Core_Body').material.map.image.width > 0);
+  assert.deepEqual(images.filter(path => path.startsWith('toys/custard/')).sort(),
+    [0, 0, 1, 1].map(i => 'toys/custard/image-' + i + '.jpg'));
   assert.ok(core(await load('matcha')).count > 100);
+  const peach = await load('peach');
+  const body = peach.getObjectByName('Core_Body');
+  assert.equal(body.geometry.attributes._fox.count, core(peach).count);
+  assert.ok(body.geometry.attributes._fox.array.includes(1), '微信分包能识别小睡狐卷尾');
+  const chip = peach.getObjectByName('Shell_000');
+  assert.ok(chip.geometry.attributes._cut.array.includes(2), '微信分包保留内壁材质标记');
   offline = true;
   const before = requests.length;
   assert.ok(core(await createWechatModelLoader(wx)('matcha')).count > 100);

@@ -1,0 +1,4 @@
+interface:
+  display_name: "捏捏小游戏提审"
+  short_description: "核对微信小游戏账号与版本，按授权上传提审、核实进度或发布"
+  default_prompt: "用 $squish-wechat-release 查一下脆皮捏捏游乐场的线上、审核和开发版本。"

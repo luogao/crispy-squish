@@ -8,15 +8,20 @@
 
 | 要改什么 | 从哪里看 |
 | --- | --- |
-| 捏压、碎壳、永久形变、翻转 | [舞台与拾取](src/stage.js)、[塑性形变](src/plastic.js)、[旋转](src/rotation.js) |
+| 捏压、碎壳、永久形变、翻转 | [舞台与拾取](src/stage.js)、[塑性形变](src/plastic.js)、[软芯晃动](src/jelly.js)、[旋转](src/rotation.js) |
 | 3D 画面 | [渲染器](src/engine-renderer.js)、[着色器](src/engine-shaders.js)。Galacean 负责绘制，Three.js 负责模型解析、几何和拾取。 |
 | 网页界面和输入 | [网页入口](src/main.js)、[样式](src/style.css)。`npm run dev` 启动本地网页。 |
 | 微信触控、控件和声震 | [小游戏入口](src/wechat/game.js)、[手势与前后台](src/wechat/controller.js)、[游戏内控件](src/wechat/hud.js)、[声震反馈](src/wechat/feedback.js) |
-| 玩具和美术资源 | [Blender 生成脚本](tools/make-toys.py)、[GLB 模型](public/models/)。改造型时同步更新[网页缩略图](public/thumbs/)和[微信缩略图](src/wechat/thumbs/)。 |
+| 换壳手感和音效 | [材质与碎壳节奏](src/coatings.js)、[壳与软芯的音色选择](src/shell-audio.js)。换壳保留玩具的朝向、碎片和指印。 |
+| 玩具和美术资源 | [Blender 生成脚本](tools/make-toys.py)、[材质与界面位图](public/art/)、[GLB 模型](public/models/)。改造型时同步更新[网页缩略图](public/thumbs/)和[微信缩略图](src/wechat/thumbs/)。 |
 
 ## 手感与交互
 
-- 长按完整外壳会使壳片脱落，按露出的软芯会留下指印。松手后压痕保留，同一处可继续压深。翻到底面再转回来，压痕仍在原来的位置。
+- 每款彩蛋的图案和造型在同一张软芯网格上。Blender 模型的 `Feature_` 可以用 `shellAnchor` 标出支撑它的壳片。壳片脱落时带走装饰，换新时两者一起复位。
+- 六款玩具的[裂边、掀壳与飞屑](src/fracture.js)使用 Blender 导出的 `_CUT` 断面标记。保留所有壳片的这一属性。奶桃的[卷尾交互](src/peach.js)还要保留 `_FOX` 尾巴和耳尖权重。最后一片脱落后，按卷尾再松手才会睁眼。运行 `npm run build:mini-preview` 后用 `node --test --test-concurrency=1 tests/{press,peach-core,peach-candy-play}.test.mjs` 核对手势、表情与 WebGL 1 着色。
+- 彩蛋名称取自 `src/toys.js`，每只在最后一片掉落时揭晓一次。换壳或揉芯保留进度，静音时仍能看到揭晓提示。
+- 轻点敲壳，短按后松手掰下一片，长按让附近的壳片依次脱落。按露出的软芯会留下指印。果冻的短暂晃动只作用于当前软芯，不能写回永久形变。松手后压痕保留，同一处可继续压深。翻到底面再转回来，压痕仍在原来的位置。
+- 双指合拢时两处接触点各自施压。整次手势只计一次，离开模型的手指停止施压，末指抬起或触摸取消后保持沉浸状态。顶部的喇叭和信封分别控制声音和分享。左侧刻度显示已剥开的比例，只供查看；刻度处的触摸交给舞台。玩家点底部把手重新打开货架，再操作舞台时货架自动收起。游戏控件隐藏期间保持相机和触点坐标稳定。
 - 单指拖动空白处可向任意方向翻转。按住微信底部控件时，手势由控件处理；触摸取消或切后台时结束当前捏压，停止声震反馈。
 
 ## 验证改动
@@ -25,8 +30,9 @@
 
 | 改动范围 | 验证命令 |
 | --- | --- |
-| 形变与旋转计算 | `node --test --test-concurrency=1 tests/plastic.test.mjs tests/rotation.test.mjs` |
-| 网页实际捏压和翻面 | `npm run build` 后运行 `node --test --test-concurrency=1 tests/shape.test.mjs tests/turn.test.mjs` |
+| 形变与旋转计算 | `node --test --test-concurrency=1 tests/press.test.mjs tests/parasol.test.mjs tests/plastic.test.mjs tests/jelly.test.mjs tests/rotation.test.mjs` |
+| 碎壳绘制与上传 | `npm run build` 后运行 `node --test --test-concurrency=1 tests/shell-batch.test.mjs tests/fracture-render.test.mjs`。首裂分配要从新加载的玩具开始测，重置后的壳片会复用缓冲区。 |
+| 网页实际捏压和翻面 | `npm run build` 后运行 `node --test --test-concurrency=1 tests/pinch-play.test.mjs tests/fruit-play.test.mjs tests/shape.test.mjs tests/turn.test.mjs` |
 | 微信触控、反馈与发布包 | `npm run build:wechat` 后运行 `node --test --test-concurrency=1 tests/wechat-controls.test.mjs tests/wechat-play.test.mjs` |
 | 微信开发者工具 CLI | `node --test tests/wechat-cli.test.mjs` |
 

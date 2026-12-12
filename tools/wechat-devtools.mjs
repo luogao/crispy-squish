@@ -89,7 +89,7 @@ async function invoke(cli, args, env) {
   const command = launchCommand(cli, args);
   return new Promise((done, fail) => {
     const child = execFile(command.file, command.args, {
-      ...command.options, env, windowsHide: true, timeout: args[0] === 'preview' ? 120_000 : 45_000
+      ...command.options, env, windowsHide: true, timeout: ['preview', 'upload'].includes(args[0]) ? 120_000 : 45_000
     }, (error, stdout, stderr) => {
       const output = stripVTControlCharacters(stdout + '\n' + stderr).trim();
       const officialError = officialErrorMessage(output);
@@ -123,6 +123,16 @@ async function isLoggedIn(cli, env) {
 async function buildProject(dir) {
   const { buildWechat } = await import('./build-wechat.mjs');
   await buildWechat(dir);
+}
+
+export async function prepareWechatUpload(env = process.env) {
+  const cli = await findCli(env);
+  if (!await isLoggedIn(cli, env)) throw new Error('微信开发者工具未登录');
+  return async (project, version, desc, receipt) => {
+    await invoke(cli, ['upload', '--project', project, '--version', version, '--desc', desc, '--info-output', receipt], env);
+    const { size } = JSON.parse(await readFile(receipt, 'utf8'));
+    if (!(size?.total > 0)) throw new Error('缺少上传回执');
+  };
 }
 
 export async function runWechat(action, options = {}) {

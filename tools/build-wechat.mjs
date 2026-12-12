@@ -1,6 +1,7 @@
+import {coatingArt, interfaceArt} from './interface-art.mjs';
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, unlink, stat, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { toys } from '../src/toys.js';
@@ -17,6 +18,7 @@ export async function writeToyPackage(id, outputDir) {
   const jsonEnd = 20 + source.readUInt32LE(12);
   const gltf = JSON.parse(source.toString('utf8', 20, jsonEnd));
   let model = source;
+  const textureFiles = new Set();
   if (gltf.images?.length) {
     const binStart = jsonEnd + 8;
     for (const [index, image] of gltf.images.entries()) {
@@ -25,6 +27,7 @@ export async function writeToyPackage(id, outputDir) {
       if (!extension || !view || view.buffer !== 0) throw new Error('不支持的模型贴图 ' + id);
       const offset = binStart + (view.byteOffset || 0);
       image.uri = 'image-' + index + '.' + extension;
+      textureFiles.add(image.uri);
       await writeFile(join(dir, image.uri), source.subarray(offset, offset + view.byteLength));
       delete image.bufferView;
     }
@@ -36,6 +39,10 @@ export async function writeToyPackage(id, outputDir) {
     model.writeUInt32LE(padded.length, 12);
   }
   await writeFile(join(dir, 'toy.bin'), model);
+  // Drop only obsolete exporter-owned textures when rebuilding an existing IDE project.
+  for (const name of await readdir(dir)) {
+    if (/^image-\d+\.(?:png|jpg)$/.test(name) && !textureFiles.has(name)) await unlink(join(dir, name));
+  }
   await writeFile(join(dir, 'game.js'), '// 资源分包入口\n');
 }
 
@@ -86,6 +93,12 @@ export async function buildWechat(outputDir = join(root, 'dist/wechatgame'), app
   });
   const ids = toys.map(({ id }) => id);
   await mkdir(join(outputDir, 'thumbs'), { recursive: true });
+  await mkdir(join(outputDir, 'art'), {recursive: true});
+  for (const path of [...interfaceArt, ...coatingArt]) await copyFile(join(root, 'public', path), join(outputDir, path));
+  // Old previews can be rebuilt in place while their DevTools project is open.
+  for (const old of ['paper.jpg', 'workbench-portrait.jpg', 'shop-stamp.png', 'baker-hand.png']) {
+    try { await unlink(join(outputDir, 'art', old)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
   const notices = await Promise.all(['@galacean/engine-core', 'three'].map(async name =>
     name + '\n' + await readFile(join(root, 'node_modules', name, 'LICENSE'), 'utf8')));
   await writeFile(join(outputDir, 'licenses.txt'), notices.join('\n\n'));

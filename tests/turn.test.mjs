@@ -10,6 +10,7 @@ test('单指能把底面翻到眼前，转一整圈后回到原样，底面也�
       isMobile:true, hasTouch:true, reducedMotion:'reduce'});
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
+    await page.addInitScript(() => { localStorage.setItem('squish-web-learned', 'yes'); });
     await page.goto(process.env.SQUISH_SHAPE_URL || new URL('../dist/index.html',import.meta.url).href, {timeout:150_000});
     await page.waitForFunction(() => document.querySelector('#reset')?.disabled === false);
     const canvas = page.locator('#toy-canvas');
@@ -49,6 +50,7 @@ test('单指能把底面翻到眼前，转一整圈后回到原样，底面也�
     assert.ok(changed(front,await capture()) > 1000,'单指斜拖也能转动');
     assert.equal(await page.locator('#press-count').innerText(),'0');
     assert.equal(await page.locator('#integrity').innerText(),'100%');
+    await page.locator('#play-menu').tap();
     await page.locator('#reset').tap();
     await waitForTurn();
     await rotate(0,-quarterTurn);

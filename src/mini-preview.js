@@ -1,4 +1,5 @@
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {createToyMusic} from './toy-music.js';
 import {createHaptics} from './haptics.js';
 import {createSound} from './sound.js';
 import {createStage} from './stage.js';
@@ -25,7 +26,9 @@ function createImage() {
     get: () => image.getAttribute('src'),
     set(path) {
       const asset = document.getElementById(path);
-      if (asset) image.setAttribute('src', asset.textContent.trim());
+      const data = asset?.textContent.trim();
+      if (data) image.setAttribute('src', data);
+      else queueMicrotask(() => image.dispatchEvent(new Event('error')));
     }
   });
   return image;
@@ -40,7 +43,29 @@ function getWindowInfo() {
       bottom: windowHeight - inset('bottom')}};
 }
 
+const shareSheet = document.getElementById('preview-share');
+const receive = document.getElementById('receive-toy');
+let sharedQuery = '';
+shareSheet.addEventListener('close', () => { canvas.focus({preventScroll:true}); });
+receive.addEventListener('click', () => {
+  const target = new URL(location.href);
+  target.hash = new URLSearchParams(sharedQuery).toString();
+  history.replaceState(null, '', target);
+  location.reload();
+});
+function openShareCard(card) {
+  sharedQuery = card.query;
+  const thumb = document.getElementById(card.imageUrl);
+  const image = shareSheet.querySelector('.share-toy');
+  image.src = thumb.textContent.trim();
+  shareSheet.querySelector('.share-stamp').src = document.getElementById('art/sticker-share.png').textContent.trim();
+  shareSheet.querySelector('h2').textContent = card.title;
+  shareSheet.showModal();
+}
+
 const hostApi = {
+  getLaunchOptionsSync: () => ({query:Object.fromEntries(new URLSearchParams(location.hash.slice(1)))}),
+  shareAppMessage: openShareCard,
   createCanvas: () => document.createElement('canvas'),
   createImage,
   getStorageSync: key => localStorage.getItem(key),
@@ -60,16 +85,29 @@ const haptics = createHaptics(touchCapable && typeof navigator.vibrate === 'func
   ? pattern => (pattern && navigator.userActivation?.hasBeenActive === false ? false : navigator.vibrate(pattern))
   : null);
 const sound = createSound();
-let pointerType;
+const music = createToyMusic(() => {
+  const player = new Audio();
+  return {
+    set src(path) { player.src = document.getElementById(path).textContent.trim(); },
+    set loop(value) { player.loop = value; },
+    set volume(value) { player.volume = value; },
+    onEnded(fn) { player.onended = fn; }, onError(fn) { player.onerror = fn; },
+    play() { player.play().catch(() => player.onerror?.()); },
+    stop() { player.pause(); },
+    destroy() { player.onended = player.onerror = null; player.removeAttribute('src'); player.load(); }
+  };
+});
 const feedback = {
-  haptics, unlock: sound.unlock, setSound: sound.setEnabled,
+  haptics, finish: music.finish,
+  unlock() { music.unlock(); return sound.unlock(); },
+  setSound(value) { sound.setEnabled(value); music.setSound(value); },
   beginTouch: sound.beginTouch, endTouch: sound.endTouch,
   play(kind, strength, pan, toy, source) {
     sound.play(kind, strength, pan, toy);
-    haptics.play(kind, strength, source === 'touch' ? pointerType : source);
+    haptics.play(kind, strength, source);
   },
-  stop() { sound.stop(); haptics.stop(); },
-  dispose() { sound.dispose(); haptics.stop(); }
+  stop() { sound.stop(); haptics.stop(); music.stop(); },
+  dispose() { sound.dispose(); haptics.stop(); music.dispose(); }
 };
 
 const listeners = new Map();
@@ -80,52 +118,55 @@ for (const name of ['TouchStart', 'TouchMove', 'TouchEnd', 'TouchCancel', 'Windo
   hostApi['off' + name] = fn => group.delete(fn);
 }
 function emit(name, event) {
-  for (const fn of listeners.get(name)) fn(event);
+  let handled = false;
+  for (const fn of listeners.get(name)) if (fn(event)) handled = true;
+  return handled;
 }
 
-let pointer = null;
+const pointers = new Set();
 function changed(event) {
   const rect = canvas.getBoundingClientRect();
-  return {changedTouches: [{identifier: event.pointerId, clientX: event.clientX - rect.left,
-    clientY: event.clientY - rect.top}]};
+  return {changedTouches: [{identifier: event.pointerId, pointerType: event.pointerType, isPrimary: event.isPrimary,
+    clientX: event.clientX - rect.left, clientY: event.clientY - rect.top}]};
 }
-function cancelPointer() {
-  if (pointer === null) return;
-  const id = pointer;
-  pointer = null;
-  emit('TouchCancel', {changedTouches: [{identifier: id}]});
-  if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+function cancelPointers() {
+  if (!pointers.size) return;
+  const ids = [...pointers];
+  pointers.clear();
+  emit('TouchCancel', {changedTouches: ids.map(identifier => ({identifier}))});
+  for (const id of ids) {
+    if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  }
 }
 canvas.addEventListener('pointerdown', event => {
-  if (pointer !== null || !event.isPrimary || event.button !== 0) return;
+  if (event.button !== 0 || pointers.has(event.pointerId)) return;
+  if (!emit('TouchStart', changed(event))) return;
   event.preventDefault();
   canvas.setPointerCapture(event.pointerId);
-  pointer = event.pointerId;
-  pointerType = event.pointerType;
-  emit('TouchStart', changed(event));
+  pointers.add(event.pointerId);
 });
 canvas.addEventListener('pointermove', event => {
-  if (event.pointerId === pointer) emit('TouchMove', changed(event));
+  if (pointers.has(event.pointerId)) emit('TouchMove', changed(event));
 });
 canvas.addEventListener('pointerup', event => {
-  if (event.pointerId !== pointer) return;
-  pointer = null;
-  emit('TouchEnd', changed(event));
+  if (pointers.delete(event.pointerId)) emit('TouchEnd', changed(event));
 });
 for (const name of ['pointercancel', 'lostpointercapture']) {
-  canvas.addEventListener(name, event => { if (event.pointerId === pointer) cancelPointer(); });
+  canvas.addEventListener(name, event => {
+    if (pointers.delete(event.pointerId)) emit('TouchCancel', changed(event));
+  });
 }
-window.addEventListener('blur', () => { cancelPointer(); feedback.stop(); });
+window.addEventListener('blur', () => { cancelPointers(); feedback.stop(); });
 
 function setVisible(visible) {
-  if (!visible) cancelPointer();
+  if (!visible) cancelPointers();
   emit(visible ? 'Show' : 'Hide');
 }
 document.addEventListener('visibilitychange', () => setVisible(!document.hidden));
 window.addEventListener('pagehide', () => setVisible(false));
 window.addEventListener('pageshow', () => setVisible(!document.hidden));
 new ResizeObserver(() => {
-  cancelPointer();
+  cancelPointers();
   emit('WindowResize');
 }).observe(canvas);
 

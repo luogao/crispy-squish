@@ -36,12 +36,25 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
     await settled(page);
     assert.equal(await page.title(),'脆皮捏捏游乐场 · Squish Club');
     assert.equal(await page.locator('#integrity').innerText(),'100%');
-    assert.ok(await page.locator('.thumb img').evaluateAll(imgs => imgs.length === 3 && imgs.every(i => i.complete && i.naturalWidth > 0)));
+    assert.ok(await page.locator('.card img').evaluateAll(imgs => imgs.length === 3 && imgs.every(i => i.complete && i.naturalWidth > 0)));
     await capture(page,'desktop');
+    const paw = page.locator('#guide-paw'), hold = page.locator('#hold-hint');
+    assert.ok(await paw.isVisible());
+    const firstBox = await page.locator('#toy-canvas').boundingBox();
+    await page.mouse.click(firstBox.x + 8, firstBox.y + firstBox.height / 2);
+    assert.ok(await paw.isVisible(), '拖桌面只会收货架，第一次提示继续保留');
     const p = await centre(page);
+    const firstTapTime = await page.evaluate(() => new Date(Date.now() + 5000));
+    await page.clock.pauseAt(firstTapTime);
     await page.mouse.click(p.x,p.y);
     assert.equal(await page.locator('#press-count').innerText(),'1');
     assert.equal(await page.locator('#integrity').innerText(),'100%');
+    assert.ok(await paw.isHidden());
+    await page.clock.runFor(980);
+    assert.ok(await hold.isHidden(), '长按提示给玩家一秒的反应时间');
+    await page.clock.runFor(32);
+    assert.ok(await hold.isVisible());
+    await page.clock.resume();
 
     // Advance through the crack window exactly. A busy software renderer can skip it in wall time.
     await page.locator('#toy-canvas').focus();
@@ -51,8 +64,7 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
     await page.clock.runFor(385);
     assert.equal(await page.locator('#stage-status-text').innerText(),'脆壳开裂');
     await page.keyboard.up('Space');
-    assert.equal(await page.locator('#stage-status-text').innerText(),'脆壳已裂');
-    assert.equal(await page.locator('#integrity').innerText(),'100%');
+    assert.match(await page.locator('#integrity').innerText(),/^(96|98)%$/, '短按只掰开指下的一小块壳');
     await page.clock.resume();
 
     await page.mouse.move(p.x-18,p.y-12);
@@ -65,6 +77,7 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
     assert.equal(parseInt(await page.locator('#integrity').innerText()),broken);
     await capture(page,'cracked');
 
+    await page.locator('#play-menu').click();
     await page.locator('#reset').click();
     await settled(page);
     // The front gives way locally. Pressing the exposed filling again leaves the back intact.
@@ -90,8 +103,21 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
     await page.waitForTimeout(520);
     await page.locator('#toy-canvas').focus();
     await page.keyboard.down('Space');
-    await page.waitForFunction(() => document.getElementById('integrity').textContent === '0%',null,{timeout:8_000});
+    await page.waitForTimeout(2800);
     await page.keyboard.up('Space');
+    assert.ok(parseInt(await page.locator('#integrity').innerText()) < coatAfterFront);
+    // The tall rear crest and both curled edges of the sea slug are separate
+    // visible islands of shell. Work around the mantle to expose the full core.
+    for (const [x,y] of [[.53,.42],[.691,.606],[.306,.646]]) {
+      await page.mouse.move(box.x + box.width*x,box.y + box.height*y);
+      await page.mouse.down();
+      await page.waitForTimeout(2800);
+      await page.mouse.up();
+      await page.waitForTimeout(300);
+    }
+    assert.equal(await page.locator('#integrity').innerText(),'0%');
+    assert.equal(await hold.innerText(),'发现了奶油珍珠贝，揉揉它吧');
+    assert.ok(await hold.isVisible(),'货架收起时彩蛋名字仍可见');
     await page.waitForTimeout(600);
     await capture(page,'soft');
     await page.locator('#toy-canvas').focus();
@@ -101,16 +127,18 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
     await page.keyboard.up('Space');
     assert.equal(Number(await page.locator('#press-count').innerText()),beforeKnead+1);
 
+    await page.locator('#play-menu').click();
     await page.locator('#reset').click();
     await settled(page);
+    assert.ok(await hold.isHidden(),'换新后不提前揭晓');
     assert.equal(await page.locator('#press-count').innerText(),'0');
     assert.equal(await page.locator('#integrity').innerText(),'100%');
     await page.locator('[data-id="custard"]').click();
     await settled(page);
-    assert.equal(await page.locator('#toy-name').innerText(),'布丁小熊');
+    assert.equal(await page.locator('#toy-name').innerText(),'烤糖水豚');
     await page.locator('.card[data-id="matcha"]').click();
     await settled(page);
-    assert.equal(await page.locator('#toy-name').innerText(),'抹茶团子猫');
+    assert.equal(await page.locator('#toy-name').innerText(),'茶伞雨蛙');
     await page.evaluate(() => { for (const id of ['berry','matcha','custard']) document.querySelector('[data-id="' + id + '"]').click(); });
     await settled(page);
     assert.equal(await page.locator('.card[aria-pressed="true"]').getAttribute('data-id'),'custard');
@@ -142,13 +170,20 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
       await mobile.setViewportSize(size);
       await mobile.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
       assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      for (const id of ['turn-toy','reset','expand','sound','haptics','help']) {
+      for (const id of ['turn-toy','reset','expand','sound','share','haptics','help','play-menu']) {
         const rect = await mobile.locator('#'+id).boundingBox();
         assert.ok(rect && rect.width >= 44 && rect.height >= 44, id+' touch target at '+size.width);
       }
-      const turn = await mobile.locator('#turn-toy').boundingBox();
-      const gesture = await mobile.locator('.gesture').boundingBox();
-      assert.ok(gesture.x + gesture.width <= turn.x);
+      assert.deepEqual(await mobile.locator('header button').evaluateAll(nodes => nodes.map(n => n.id)), ['sound','share']);
+      assert.ok(await mobile.locator('.meter-tag').evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.left < 24 && box.height > box.width && getComputedStyle(el).pointerEvents === 'none';
+      }), '左侧竖直进度常显，手指可以穿过');
+      const positions = await mobile.locator('.card').evaluateAll(cards => cards.map(card => {
+        const shelf = card.parentElement.getBoundingClientRect(), box = card.getBoundingClientRect();
+        return Math.round((box.x + box.width / 2 - shelf.x) / shelf.width * 100);
+      }));
+      assert.deepEqual(positions, [18,50,82]);
       if (size.width !== 390) await capture(mobile,'mobile-'+size.width);
     }
     await mobile.locator('#sound').tap();
@@ -166,6 +201,7 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
     const pulses = await mobile.evaluate(() => motorCalls.filter(Boolean));
     assert.equal(pulses[0],9,'muting sound must leave touch vibration active');
     assert.ok(pulses.includes(16) && pulses.some(Array.isArray),'tap, initial fissure and broken shell pulses');
+    await mobile.locator('#play-menu').tap();
     await mobile.locator('#turn-toy').tap();
     assert.equal(await mobile.locator('#press-count').innerText(),'1');
     await mobile.locator('#haptics').tap();
@@ -178,17 +214,17 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
     await mobile.touchscreen.tap(finger.x,finger.y);
     assert.equal(await mobile.locator('#press-count').innerText(),'1');
     assert.deepEqual(await mobile.evaluate(() => motorCalls),[]);
+    await mobile.locator('#play-menu').tap();
     await mobile.locator('[data-id="matcha"]').tap();
     await settled(mobile);
     assert.equal(await mobile.locator('#integrity').innerText(),'100%');
-    assert.equal(await mobile.locator('#toy-name').innerText(),'抹茶团子猫');
+    assert.equal(await mobile.locator('#toy-name').innerText(),'茶伞雨蛙');
     await mobile.close();
 
     const fresh = await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1,isMobile:true,hasTouch:true});
     observe(fresh,errors,network);
     await fresh.addInitScript(() => {
       let activated = false;
-      window.addEventListener('pointerdown', e => { if (!e.isPrimary) window.secondaryPointerId = e.pointerId; }, {capture:true});
       window.felt = [];
       window.clips = [];
       window.addEventListener('pointerup', e => { if (e.isTrusted) activated = true; }, {capture:true});
@@ -215,6 +251,7 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
     await fresh.waitForFunction(() => parseInt(document.getElementById('integrity').textContent) < 100);
     await send('touchEnd',[]);
     assert.ok(await fresh.evaluate(() => felt.length === 1 && Array.isArray(felt[0])),'first cold squeeze settles one motor response on unlock');
+    await fresh.locator('#play-menu').tap();
     await fresh.locator('#reset').tap();
     await settled(fresh);
     const stageBox = await fresh.locator('#toy-canvas').boundingBox();
@@ -227,19 +264,16 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
     assert.equal(await fresh.locator('#stage-status-text').innerText(),'外壳完好');
 
     await send('touchStart',[primary]);
-    const second = {id:2, x:primary.x+30,y:primary.y+10};
+    // Contact on the surrounding wood must not terminate a held press on the toy.
+    const second = {id:2, x:primary.x, y:stageBox.y-8};
     await send('touchStart',[primary,second]);
-    // CDP touchEnd releases every active finger. Deliver the second finger's separate
-    // PointerEvent on the same canvas while the trusted primary touch remains held.
-    await fresh.locator('#toy-canvas').dispatchEvent('pointerup',{
-      pointerType:'touch',pointerId:await fresh.evaluate(() => window.secondaryPointerId),isPrimary:false,
-      clientX:second.x,clientY:second.y,button:0
-    });
     await fresh.waitForFunction(() => parseInt(document.getElementById('integrity').textContent) < 95);
     await send('touchCancel',[]);
+    assert.equal(await fresh.evaluate(() => document.body.classList.contains('interacting')),false);
     const afterCancel = await fresh.locator('#integrity').innerText();
     await fresh.waitForTimeout(600);
     assert.equal(await fresh.locator('#integrity').innerText(),afterCancel);
+    await fresh.locator('#play-menu').tap();
     await fresh.locator('#reset').tap();
     await settled(fresh);
     await send('touchStart',[primary]);
@@ -266,6 +300,7 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
       contextLoss.loseContext();
     });
     await fresh.locator('#retry').waitFor({state:'visible'});
+    assert.equal(await fresh.locator('#retry').evaluate(button => button.closest('[inert]')), null);
     await fresh.evaluate(()=>new Promise(resolve => {
       const canvas = document.querySelector('#toy-canvas');
       canvas.addEventListener('webglcontextrestored',resolve,{once:true});
@@ -275,7 +310,7 @@ test('双击打开的单文件支持捏压、局部碎壳、揉芯、换款与�
     await settled(fresh);
     await fresh.touchscreen.tap(finger2.x,finger2.y);
     assert.equal(await fresh.locator('#press-count').innerText(),'1');
-    assert.equal(await fresh.locator('#toy-name').innerText(),'布丁小熊');
+    assert.equal(await fresh.locator('#toy-name').innerText(),'烤糖水豚');
     assert.deepEqual(network, [], 'standalone file attempted HTTP requests');
     assert.deepEqual(errors, [], 'browser errors');
   } finally { await browser.close(); }

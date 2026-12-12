@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { cliCandidates, launchCommand, runWechat } from '../tools/wechat-devtools.mjs';
+import { cliCandidates, launchCommand, runWechat, prepareWechatUpload } from '../tools/wechat-devtools.mjs';
 
 async function fixture(t, settings = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'wechat cli '));
@@ -15,6 +15,8 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(process.env.CALL_LOG, JSON.stringify(args) + '\\n');
 const command = args[0];
+if (command === 'upload' && process.env.TEST_RECEIPT)
+  writeFileSync(args[args.indexOf('--info-output') + 1], process.env.TEST_RECEIPT);
 if (command === 'preview' && process.env.IMAGE_DATA)
   writeFileSync(args[args.indexOf('--qr-output') + 1], Buffer.from(process.env.IMAGE_DATA, 'base64'));
 console.log(command === 'islogin' ? process.env.LOGIN : command);
@@ -39,6 +41,21 @@ process.exitCode = Number(process.env.EXIT_CODE || 0);
   return { dir, project, options, messages, get builds() { return builds; },
     calls: async () => (await readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line)) };
 }
+
+test('正式上传要求登录和官方回执，说明中的标点作为一个参数传入', async t => {
+  const f = await fixture(t);
+  const receipt = join(f.dir, 'upload.json');
+  const send = async () => (await prepareWechatUpload(f.options.env))(f.project, '1.2.3', '一捏，糖壳就碎了', receipt);
+  await assert.rejects(send(), /未登录/);
+  assert.deepEqual(await f.calls(), [['islogin']]);
+  f.options.env.LOGIN = '{"login":true}';
+  f.options.env.TEST_RECEIPT = '{}';
+  await assert.rejects(send(), /上传回执/);
+  f.options.env.TEST_RECEIPT = '{"size":{"total":1024}}';
+  await send();
+  assert.deepEqual((await f.calls()).at(-1),
+    ['upload','--project',f.project,'--version','1.2.3','--desc','一捏，糖壳就碎了','--info-output',receipt]);
+});
 
 test('CLI discovery checks the override, per-user applications, system apps and Windows installs', () => {
   assert.deepEqual(cliCandidates('darwin', { WECHAT_DEVTOOLS_CLI: '/an explicit/cli' }, '/home/u'), ['/an explicit/cli']);

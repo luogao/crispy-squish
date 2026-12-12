@@ -78,7 +78,7 @@ export function createPlasticBody(pickable, center) {
   let filling = parts.filter(part => part.kind === 'core');
   if (!filling.length && parts.length) filling = [parts.find(part => part.node === part.anchor) || parts[0]];
   for (const part of filling) part.weights = volumeWeights(part, center);
-  const contactDir = new THREE.Vector3(), drift = new THREE.Vector3(), dir = new THREE.Vector3(), delta = new THREE.Vector3();
+  const contactDir = new THREE.Vector3(), drift = new THREE.Vector3(), dir = new THREE.Vector3();
   const gradient = new THREE.Vector3(), kernelGrad = new THREE.Vector3(), radial = new THREE.Vector3(), normal = new THREE.Vector3();
 
   function press(contact, load, previousContact) {
@@ -92,15 +92,17 @@ export function createPlasticBody(pickable, center) {
     }
     let displaced = 0, capacity = 0;
     for (const part of filling) {
-      for (let i = 0; i < part.rest.count; i++) {
-        delta.fromBufferAttribute(part.directions, i).sub(contactDir);
-        const d2 = delta.lengthSq();
+      const directions = part.directions.array;
+      for (let i = 0, j = 0; i < part.rest.count; i++, j += 3) {
+        const dx = directions[j] - contactDir.x, dy = directions[j + 1] - contactDir.y, dz = directions[j + 2] - contactDir.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 >= rim2) continue;
         if (d2 < pad2) {
           displaced += part.weights[i] * (part.volume[i] - minVolume) * (1 - d2 / pad2) ** 2;
         } else {
           const u = (d2 - pad2) / rimWidth2, ring = 4 * u * (1 - u);
-          capacity += part.weights[i] * (maxVolume - part.volume[i]) * ring * ring * (1 + drift.dot(delta));
+          const tilt = 1 + (drift.x * dx + drift.y * dy + drift.z * dz);
+          capacity += part.weights[i] * (maxVolume - part.volume[i]) * ring * ring * tilt;
         }
       }
     }
@@ -114,43 +116,47 @@ export function createPlasticBody(pickable, center) {
     for (const part of parts) {
       if (part.anchor.parent !== part.parent || (part.coating && !part.coating.visible)) continue;
       if (part.bounds.distanceToPoint(contactDir) >= 1) continue;
+      // preparePart packs GLTF attributes once. Access those floats directly in
+      // the brush; general attribute accessors also handle interleaved and normalized data.
+      const directions = part.directions.array, positions = part.position.array, normals = part.normal.array;
       let changed = false;
-      for (let i = 0; i < part.rest.count; i++) {
-        dir.fromBufferAttribute(part.directions, i);
-        delta.subVectors(dir, contactDir);
-        const d2 = delta.lengthSq();
+      for (let i = 0, j = 0; i < part.rest.count; i++, j += 3) {
+        const dx = directions[j] - contactDir.x, dy = directions[j + 1] - contactDir.y, dz = directions[j + 2] - contactDir.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 >= rim2) continue;
         let weight, target;
         if (d2 < pad2) {
           const u = 1 - d2 / pad2;
           weight = inward * u * u;
           target = minVolume;
-          kernelGrad.copy(delta).multiplyScalar(-4 * inward * u / pad2);
+          kernelGrad.set(dx, dy, dz).multiplyScalar(-4 * inward * u / pad2);
         } else {
           const u = (d2 - pad2) / rimWidth2, ring = 4 * u * (1 - u);
-          const tilt = 1 + drift.dot(delta);
+          const tilt = 1 + (drift.x * dx + drift.y * dy + drift.z * dz);
           weight = outward * ring * ring * tilt;
           target = maxVolume;
-          kernelGrad.copy(delta).multiplyScalar(16 * outward * ring * (1 - 2 * u) * tilt / rimWidth2)
+          kernelGrad.set(dx, dy, dz).multiplyScalar(16 * outward * ring * (1 - 2 * u) * tilt / rimWidth2)
             .addScaledVector(drift, outward * ring * ring);
         }
         const available = target - part.volume[i];
         part.volume[i] += available * weight;
         const scale = Math.cbrt(1 + part.volume[i]);
-        radial.fromBufferAttribute(part.original, i).sub(part.localCenter);
-        part.position.setXYZ(i, part.localCenter.x + radial.x * scale, part.localCenter.y + radial.y * scale,
-          part.localCenter.z + radial.z * scale);
+        radial.fromArray(part.original.array, j).sub(part.localCenter);
+        positions[j] = part.localCenter.x + radial.x * scale;
+        positions[j + 1] = part.localCenter.y + radial.y * scale;
+        positions[j + 2] = part.localCenter.z + radial.z * scale;
 
         // Differentiate the angular brush in the original mesh coordinates.
         // Apply the cofactor of this deformation to the artist's smooth normal.
+        dir.fromArray(directions, j);
         kernelGrad.addScaledVector(dir, -dir.dot(kernelGrad)).multiplyScalar(part.invRadii[i]).applyMatrix3(part.gradientToLocal);
-        gradient.fromArray(part.gradients, i * 3).multiplyScalar(1 - weight).addScaledVector(kernelGrad, available);
-        gradient.toArray(part.gradients, i * 3);
+        gradient.fromArray(part.gradients, j).multiplyScalar(1 - weight).addScaledVector(kernelGrad, available);
+        gradient.toArray(part.gradients, j);
         gradient.multiplyScalar(1 / (3 * scale * scale));
-        normal.fromBufferAttribute(part.normals, i);
+        normal.fromArray(part.normals.array, j);
         const nRadial = normal.dot(radial);
         normal.multiplyScalar(scale + radial.dot(gradient)).addScaledVector(gradient, -nRadial).normalize();
-        part.normal.setXYZ(i, normal.x, normal.y, normal.z);
+        normal.toArray(normals, j);
         changed = true;
       }
       if (changed) {

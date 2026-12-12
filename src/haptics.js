@@ -2,7 +2,7 @@
 export function createHaptics(vibrate, clock = () => performance.now()) {
   const supported = typeof vibrate === 'function';
   let enabled = true;
-  let lastPulse = -Infinity;
+  let lastPulse = -Infinity, lastSnap = -Infinity;
   let activeUntil = 0;
   let tracking = false;
   let felt = false;
@@ -36,14 +36,15 @@ export function createHaptics(vibrate, clock = () => performance.now()) {
       try { vibrate(0); } catch { /* A device may revoke vibration in the background. */ }
     }
     activeUntil = 0;
-    lastPulse = -Infinity;
+    lastPulse = lastSnap = -Infinity;
   }
 
   function play(kind, strength, source) {
     if (!supported || !enabled || (source !== 'touch' && source !== 'pen')) return;
     const now = clock();
-    if (now - lastPulse < (kind === 'rub' ? 165 : 48)) return;
     const force = Number.isFinite(strength) ? Math.max(0, Math.min(1, strength)) : 0.5;
+    const snap = kind === 'crack' && force >= .45;
+    if (now - (snap ? lastSnap : lastPulse) < (kind === 'rub' ? 165 : 48)) return;
     let pattern;
     switch (kind) {
       case 'tap': pattern = 9; break;
@@ -52,6 +53,7 @@ export function createHaptics(vibrate, clock = () => performance.now()) {
       case 'rub': pattern = Math.round(5 + 5 * force); break;
       default: return;
     }
+    if (snap) lastSnap = now;
     lastPulse = now;
     if (send(pattern, now)) {
       felt = true;

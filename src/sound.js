@@ -2,12 +2,28 @@ const random = (min, max) => min + Math.random() * (max - min);
 const tau = Math.PI * 2;
 const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
 export const levels = {tap: 0.46, crack: 0.63, soft: 0.55, rub: 0.38, release: 0.25};
-export const intervals = {tap: 0.036, crack: 0.048, soft: 0.095, rub: 0.079, release: 0.060};
+const intervals = {tap: 0.036, crack: 0.048, soft: 0.095, rub: 0.079, release: 0.060};
 const materials = {
   berry:   {shellPitch: 1.03, corePitch: 1.00, grain: 0.84},
   custard: {shellPitch: 0.88, corePitch: 0.83, grain: 0.62},
   matcha:  {shellPitch: 1.13, corePitch: 0.94, grain: 1.15},
+  mandarin: {shellPitch: 0.97, corePitch: 0.92, grain: 0.78},
+  peach: {shellPitch: 0.91, corePitch: 0.80, grain: 0.57},
+  strawberry: {shellPitch: 1.11, corePitch: 1.05, grain: 1.02},
+  sugar: {shellPitch: 1.58, corePitch: 1, grain: 1.42},
+  chocolate: {shellPitch: 0.65, corePitch: 1, grain: 0.48},
 };
+
+// WebAudio and native WAVs share one timing rule. A weak stress tick may
+// precede an actual break by less than one frame of a fast pinch. Only a
+// second break, not that tick, should suppress another full-strength snap.
+export function takeGesture(last, now, kind, force) {
+  const score = kind === 'crack' && force < .40;
+  if (now - (last.get(kind) ?? -Infinity) < intervals[kind]) return -1;
+  if (score && now - (last.get('score') ?? -Infinity) < intervals.crack) return -1;
+  last.set(score ? 'score' : kind, now);
+  return kind !== 'crack' || score ? 0 : force < .72 ? 1 : 2;
+}
 
 // A thin shell has a very short damped body resonance under the dry noise of its edge.
 function shellImpulse(samples, rate, start, amplitude, pitch, grit, decay, random) {
@@ -37,18 +53,27 @@ function fracture(samples, rate, tier, material, random) {
     shellImpulse(samples, rate, random(0.007, 0.013), 0.12, 1540 * pitch, 0.55, 0.0015, random);
     return;
   }
-  shellImpulse(samples, rate, 0, 0.92, random(940, 1450) * pitch, 0.92, 0.0045, random);
-  let onset = random(0.007, 0.016);
-  for (let i = 0; i < tier; i++) {
-    shellImpulse(samples, rate, onset, random(0.46, 0.71), random(1000, 1900) * pitch, 0.93, 0.0039, random);
-    onset += random(0.010, 0.025);
+  // A short, low bite under the bright edge, then an uneven double snap.
+  // The harder sugar shell breaks closer together than soft cocoa.
+  const brittle = Math.min(1.3, material.grain);
+  shellImpulse(samples, rate, 0, .92, random(1100, 1480)*pitch, 1.03, .0038, random);
+  shellImpulse(samples, rate, .003, .54, random(470, 670)*pitch, .38, .0064, random);
+  let onset = .013 + .006*(1.3-brittle);
+  for (let i=0; i<=tier; i++) {
+    shellImpulse(samples, rate, onset, (.77-.14*i), random(970, 1880)*pitch, .96, .0042, random);
+    onset += random(.009,.021);
   }
-  // Tiny detached flakes lose energy and settle at uneven intervals.
-  const flakes = tier * 2 + 1;
+  // A handful of increasingly small splinters, within one pre-mixed voice.
+  const flakes = tier * 2 + 2;
   for (let i = 0; i < flakes; i++) {
-    const size = (1 - i / flakes) * random(0.12, 0.32) * material.grain;
-    shellImpulse(samples, rate, onset, size, random(1650, 2450) * pitch, 0.75, 0.0027, random);
-    onset += random(0.007, 0.022);
+    const size = (1 - i / flakes) * random(.25,.46) * (.48 + .53*brittle);
+    shellImpulse(samples, rate, onset, size, random(1650, 2450)*pitch, .83, .0029, random);
+    onset += random(.009,.016);
+  }
+  // Preserve some headroom for the stereo mix and the 16-bit fallback.
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i];
+    samples[i] = v / Math.sqrt(1 + v*v);
   }
 }
 
@@ -82,6 +107,39 @@ function softContact(samples, rate, kind, material, random) {
       samples[i] = envelope * (0.82 * low + 0.46 * drag * (grains - low) + body * 0.39);
     }
   }
+}
+
+// The browser plays these samples directly. The mini game ships the same notes as local WAVs.
+export function musicBoxSamples(rate, duration, notes) {
+  const samples = new Float32Array(Math.ceil(duration * rate));
+  for (const [onset, hz, decay] of notes) {
+    const offset = Math.round(onset * rate);
+    const count = Math.min(samples.length - offset, Math.ceil(decay * 6 * rate));
+    for (let i = 0; i < count; i++) {
+      const t = i / rate, phase = tau * hz * t;
+      samples[offset+i] += .5 * (1-Math.exp(-t/.009)) * Math.exp(-t/decay) *
+        (Math.sin(phase) + .16*Math.sin(phase*2)*Math.exp(-t/.13));
+    }
+  }
+  return samples;
+}
+
+// [onset, pitch in Hz, decay] for the small object discovered inside each toy.
+const revealTones = {
+  berry:       {file:'last-flake-berry',      duration:.50, notes:[[0,1318.51,.038],[.105,1760,.061]]},
+  custard:     {file:'last-flake-custard',    duration:.49, notes:[[0,392,.052],[.17,523.25,.045]]},
+  matcha:      {file:'last-flake-matcha',     duration:.55, notes:[[0,1046.50,.082]]},
+  mandarin:    {file:'last-flake-mandarin',   duration:.81, notes:[[0,349.23,.095],[.16,261.63,.105]]},
+  peach:       {file:'last-flake',            duration:.90, notes:[[0,523.25,.10],[.12,659.25,.11],[.24,783.99,.13]]},
+  strawberry:  {file:'last-flake-strawberry', duration:.61, notes:[[0,587.33,.038],[.082,698.46,.036],[.20,987.77,.065]]}
+};
+export function revealTone(toy) {
+  return Object.prototype.hasOwnProperty.call(revealTones, toy) ? revealTones[toy] : revealTones.peach;
+}
+
+export function lastFlakeSamples(rate, toy) {
+  const {duration, notes} = revealTone(toy);
+  return musicBoxSamples(rate, duration, notes);
 }
 
 export function gestureSamples(rate, kind, tier, flavor, randomRange = random) {
@@ -225,19 +283,26 @@ export function createSound() {
       }
       return;
     }
-    const now = context.currentTime;
-    if (voices.size >= 8 || now - (last.get(kind) ?? -Infinity) < intervals[kind]) return;
-    last.set(kind, now);
-    const tier = kind !== 'crack' || force < 0.40 ? 0 : force < 0.72 ? 1 : 2;
+    if (voices.size >= 8) return;
+    const tier = takeGesture(last, context.currentTime, kind, force);
+    if (tier < 0) return;
     const flavor = Object.hasOwn(materials, toy) ? toy : 'berry';
     const key = [flavor, kind, tier, Math.floor(Math.random() * 2)].join('/');
     if (!takes.has(key)) takes.set(key, makeGesture(context, kind, tier, flavor));
 
+    playBuffer(takes.get(key), levels[kind] * (0.39 + force * 0.61), random(0.94, 1.06), pan);
+    if (touch) {
+      touch.heard = true;
+      touch.result = null;
+    }
+  }
+
+  function playBuffer(buffer, volume, rate, pan) {
     const source = context.createBufferSource();
     const gain = context.createGain();
-    source.buffer = takes.get(key);
-    source.playbackRate.value = random(0.94, 1.06);
-    gain.gain.value = levels[kind] * (0.39 + force * 0.61);
+    source.buffer = buffer;
+    source.playbackRate.value = rate;
+    gain.gain.value = volume;
     source.connect(gain);
     const panner = context.createStereoPanner?.();
     if (panner) {
@@ -253,12 +318,21 @@ export function createSound() {
       gain.disconnect();
       panner?.disconnect();
     };
-    source.start(now);
+    source.start(context.currentTime);
     wasRunning = true;
-    if (touch) {
-      touch.heard = true;
-      touch.result = null;
+  }
+
+  function finish(toy) {
+    if (!enabled || disposed || hidden() || context?.state !== 'running') return;
+    const key = revealTone(toy).file;
+    if (!takes.has(key)) {
+      const rate = Math.min(context.sampleRate, 16000);
+      const samples = lastFlakeSamples(rate, toy);
+      const buffer = context.createBuffer(1, samples.length, rate);
+      buffer.getChannelData(0).set(samples);
+      takes.set(key, buffer);
     }
+    playBuffer(takes.get(key), .32, 1, 0);
   }
 
   function stop() { clear(hidden()); }
@@ -281,5 +355,5 @@ export function createSound() {
     }
   }
 
-  return {unlock, beginTouch, endTouch, setEnabled, play, stop, dispose};
+  return {unlock, beginTouch, endTouch, setEnabled, play, finish, stop, dispose};
 }

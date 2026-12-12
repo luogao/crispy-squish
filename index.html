@@ -3,86 +3,80 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#faf8f2">
+  <meta name="theme-color" content="#fff8e9">
   <title>脆皮捏捏游乐场 · Squish Club</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23bda6f7'/%3E%3Cpath d='M12 39c-3-8 4-13 8-14 4-12 17-12 22-4 9-1 16 8 12 16 6 13-15 17-24 13-7 3-17 0-18-11Z' fill='%23fffaeb' stroke='%23372f3c' stroke-width='3'/%3E%3Ccircle cx='27' cy='33' r='2'/%3E%3Ccircle cx='40' cy='32' r='2'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
-  <header class="bar">
-    <div class="wrap bar-inner">
-      <a class="brand" href="#play" aria-label="Squish Club 捏捏俱乐部首页">
-        <svg class="brand-icon" viewBox="0 0 52 50" aria-hidden="true"><g stroke="#332e38" stroke-width="2.25" stroke-linejoin="round">
-          <path d="M5 32C1 26 5 20 11 18c1-9 9-14 16-11 5-4 12-2 15 4 6 1 8 8 5 13 6 6 3 13-2 16-6 5-12 3-16 2-5 5-11 4-15 0-5 1-10-3-9-10Z" fill="#bba0f4"/>
-          <path d="M17.8 25.2v2.1m13.3-4.4V25" stroke-width="3.2" stroke-linecap="round"/>
-          <path d="M22 29c1.3 2.2 3.3 2.2 4.8-.3" fill="none" stroke-width="1.8" stroke-linecap="round"/></g></svg>
-        <span class="wordmark">Squish Club<span class="brand-cn">捏捏俱乐部</span></span>
-      </a>
-      <nav class="nav" aria-label="页面导航">
-        <a href="#play" class="active" data-nav="play"><i data-icon="gamepad"></i>游乐台</a>
-        <a href="#shelf" data-nav="shelf"><i data-icon="grid"></i>玩具柜</a>
-      </nav>
-      <div class="tools">
-        <button id="sound" class="sound" type="button" aria-pressed="true" aria-label="关闭声音"><i data-icon="volume"></i><span>声音开启</span></button>
-        <button id="haptics" class="sound" type="button" aria-pressed="true" aria-label="关闭震动" title="关闭震动" hidden><i data-icon="vibrate"></i><span>震动开启</span></button>
-        <button id="help" class="help" type="button" aria-label="玩法说明" title="玩法说明"><i data-icon="help"></i></button>
-      </div>
-    </div>
+  <div id="table-surface" aria-hidden="true"></div>
+  <header class="stickers" aria-label="游戏快捷操作">
+    <button id="sound" class="sticker" type="button" aria-pressed="true" aria-label="关闭声音" title="关闭声音"></button>
+    <button id="share" class="sticker" type="button" aria-label="分享这只捏捏" title="分享这只捏捏" disabled></button>
   </header>
-  <main class="wrap">
-    <section id="play" aria-labelledby="play-title">
-      <div class="intro">
-        <div>
-          <h1 id="play-title">脆皮<span class="underlined">捏捏<svg viewBox="0 0 120 14" preserveAspectRatio="none" aria-hidden="true"><path d="M4 9c30-3 76-7 111-5M15 12c25-3 56-5 78-5"/></svg></span>游乐场<svg class="title-marks" viewBox="0 0 40 42" aria-hidden="true"><path d="m8 19 1-13m7 18L29 8m-9 23 13-4"/></svg></h1>
-          <p>挑个喜欢的小家伙，捏开脆壳，揉揉软芯。</p>
+  <button id="play-menu" type="button" aria-expanded="true" aria-controls="shelf">收起货架</button>
+  <main id="play" aria-labelledby="play-title">
+    <h1 id="play-title" class="sr-only">脆皮捏捏游乐场</h1>
+    <div id="stage-frame" class="stage-frame" data-toy="berry">
+      <canvas id="toy-canvas" tabindex="0" role="button" aria-label="按住玩具揉捏，拖动空白处可向任意方向翻转" aria-keyshortcuts="Space Enter ArrowUp ArrowDown ArrowLeft ArrowRight"></canvas>
+      <span id="crack-echo" aria-hidden="true"></span>
+      <div id="guide-paw" aria-hidden="true" hidden></div>
+      <div id="hold-hint" role="status" hidden>按住捏捏，听它咔嚓！</div>
+      <div id="stage-message" role="status"><span>正在拆开玩具盒…</span><button id="retry" type="button" hidden>重新加载</button></div>
+    </div>
+    <aside class="meter-tag" aria-label="玩具状态">
+      <span class="meter-caption" aria-hidden="true">剥开</span>
+      <div class="integrity-track" role="meter" aria-label="已剥开的脆壳" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="integrity-fill"></span></div>
+      <strong id="peeled" aria-hidden="true">0%</strong>
+    </aside>
+    <section id="shelf" data-play-chrome="shop" aria-label="玩具货架">
+      <div class="drawer-inner">
+        <div class="catalog">
+          <div class="shelf-heading">
+            <h2>玩具货架</h2>
+            <div id="collections" class="collections" role="group" aria-label="玩具分类">
+              <button type="button" data-collection="dessert" aria-pressed="true">点心</button>
+              <button type="button" data-collection="fruit" aria-pressed="false">水果</button>
+            </div>
+          </div>
+          <div id="toy-cards" class="cards" role="group" aria-label="选择玩具"></div>
         </div>
-        <div class="headphones"><i data-icon="headphones"></i><span>戴上耳机，咔嚓更清晰</span></div>
-      </div>
-      <div class="play-layout">
-        <div id="stage-frame" class="stage-frame" data-toy="berry">
-          <div class="grain" aria-hidden="true"></div>
-          <span class="stage-status"><span id="status-dot"></span><span id="stage-status-text">准备中</span></span>
-          <button type="button" id="expand" class="stage-tool" aria-label="放大游乐台" aria-pressed="false" title="放大游乐台"><i data-icon="expand"></i></button>
-          <div class="stage-art" aria-hidden="true">
-            <svg class="burst a" viewBox="0 0 42 48"><path d="M21 3c-1 13-5 17-17 20 12 2 16 6 17 21 2-15 6-18 17-21-11-2-15-7-17-20Z"/></svg>
-            <svg class="burst b" viewBox="0 0 42 48"><path d="M21 3c-1 13-5 17-17 20 12 2 16 6 17 21 2-15 6-18 17-21-11-2-15-7-17-20Z"/></svg>
-            <svg class="burst c" viewBox="0 0 42 48"><path d="M21 3c-1 13-5 17-17 20 12 2 16 6 17 21 2-15 6-18 17-21-11-2-15-7-17-20Z"/></svg>
-            <div class="callout">捏我！<svg viewBox="0 0 69 46"><path d="M56 3C50 18 29 26 27 17c-2-8 17-9 13 1-5 14-22 18-32 18m7-6-8 6 8 4"/></svg></div>
+        <div id="toy-panel" class="toy-panel" aria-label="当前玩具">
+          <div class="recipe">
+            <h2 id="toy-name"></h2>
+            <div id="toy-en" lang="en"></div>
+            <div id="flavor"></div>
           </div>
-          <canvas id="toy-canvas" tabindex="0" role="button" aria-label="草莓兔兔，按住揉捏，拖动空白处可向任意方向翻转" aria-keyshortcuts="Space Enter ArrowUp ArrowDown ArrowLeft ArrowRight"></canvas>
-          <span id="crack-echo" aria-hidden="true"></span>
-          <div id="stage-message" role="status"><span>正在拆开玩具盒…</span><button id="retry" type="button" hidden>重新加载</button></div>
-          <div class="stage-footer">
-            <div class="gesture"><i data-icon="hand"></i><span id="gesture-first">按住捏壳</span><b>·</b><span>拖空白处翻转</span></div>
-            <button id="turn-toy" class="turn-toy" type="button" aria-label="将玩具翻到另一面" title="快速翻到另一面" disabled><i data-icon="turn"></i>翻面</button>
+          <div class="readouts"><span id="stage-status-text">准备中</span><span>剩余脆壳 <strong id="integrity">100%</strong></span><span>捏了 <strong id="press-count">0</strong> 次</span></div>
+          <div id="coating-options" class="coat-options" role="group" aria-label="选择脆壳材质"></div>
+          <p id="coating-status" role="status" hidden></p>
+          <div class="shelf-tools" role="group" aria-label="玩具操作">
+            <button id="turn-toy" type="button" aria-label="将玩具翻到另一面" disabled><i data-icon="turn"></i>翻面</button>
+            <button id="reset" type="button" disabled><i data-icon="refresh"></i>换新</button>
+            <button id="expand" type="button" aria-label="放大游乐台" aria-pressed="false"><i data-icon="expand"></i><span>放大</span></button>
+            <button id="haptics" type="button" aria-pressed="true" aria-label="关闭震动" hidden><i data-icon="vibrate"></i><span>震动</span></button>
+            <button id="help" type="button" aria-label="玩法说明"><i data-icon="help"></i>玩法</button>
           </div>
+          <div class="gesture"><span id="gesture-first">长按捏壳</span> · 双指对捏 · 拖空白处翻转</div>
         </div>
-        <aside id="toy-panel" class="toy-panel" aria-label="当前玩具与捏捏状态">
-          <div class="spec-top">
-            <span id="spec-no" class="spec-no">TOY NO. 01</span>
-            <svg class="spec-spark" viewBox="0 0 35 35" aria-hidden="true"><path d="m17.5 3 1.6 8.5 7.8-4.3-4.3 7.8 9 2.4-9 2 4.7 7.7-8.2-4.2-1.6 9-2.1-9-7.8 4.3 4.3-7.8-9-2 9-2.3-4.3-7.8 7.8 4.3Z"/></svg>
-          </div>
-          <h2 id="toy-name">草莓兔兔</h2>
-          <div id="toy-en" class="toy-en" lang="en">Berry Bunny</div>
-          <div class="flavor"><span class="swatches" aria-hidden="true"><b></b><b></b></span><span id="flavor">草莓奶壳 × 香草软芯</span></div>
-          <div class="readouts">
-            <div class="stat-line"><span><i data-icon="shell"></i>剩余脆壳</span><strong id="integrity">100%</strong></div>
-            <div class="integrity-track" role="meter" aria-label="剩余脆壳" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span id="integrity-fill"></span></div>
-            <div class="stat-line count-line"><span><i data-icon="hand"></i>捏捏次数</span><strong><span id="press-count">0</span><small>次</small></strong></div>
-          </div>
-          <button id="reset" class="primary" type="button" disabled><i data-icon="refresh"></i>再来一只</button>
-        </aside>
       </div>
-    </section>
-    <section id="shelf" aria-labelledby="shelf-title">
-      <div class="shelf-heading"><span class="shelf-icon"><i data-icon="cabinet"></i></span><h2 id="shelf-title">我的玩具柜</h2><span class="shelf-count">3 款</span></div>
-      <div id="toy-cards" class="cards" role="group" aria-label="选择玩具"></div>
     </section>
   </main>
+  <dialog id="share-sheet" aria-labelledby="share-title">
+    <button id="close-share" class="close" type="button" aria-label="关闭分享"><i data-icon="close"></i></button>
+    <h2 id="share-title">分享这只捏捏</h2>
+    <div class="share-card"><img id="share-thumb" alt=""><div><strong id="share-toy"></strong><span id="share-coating"></span></div></div>
+    <p id="share-note" role="status"></p>
+    <input id="share-url" type="url" readonly aria-label="同款玩具链接" hidden>
+    <div class="share-actions">
+      <button id="copy-link" class="primary" type="button" hidden>复制同款链接</button>
+      <button id="open-gift" class="secondary" type="button">体验好友打开</button>
+    </div>
+  </dialog>
   <dialog id="howto" aria-labelledby="how-title">
     <button class="close" type="button" aria-label="关闭玩法说明"><i data-icon="close"></i></button>
     <h2 id="how-title">怎么玩？</h2>
-    <ol><li><b>轻点，试试壳。</b><span>点一下玩具，听薄壳轻轻响一声。</span></li><li><b>按住，捏开它。</b><span>指尖或鼠标停留得越久，力道越大。换个位置按，裂口也会跟着换地方。</span></li><li><b>在软芯上留个指印。</b><span>按下去，软芯会向四周鼓起。按住慢慢推，填料会堆到手指前方。松手就会定型，再按一次可以捏得更深。</span></li></ol>
+    <ol><li><b>轻点，试试壳。</b><span>轻点听一声脆响，稍按一下再松手，就能掰下一小片壳。</span></li><li><b>按住，捏开它。</b><span>按住同一处，附近的糖壳会接连碎开。换个位置按，就能从那里继续剥壳。</span></li><li><b>双指对捏，塑出形状。</b><span>用两根手指从玩具两侧向中间合拢。软芯露出后，也可以用一根手指按住慢慢推，松手会留下指印。</span></li></ol>
     <p>从玩具旁的空白处起手，就能向任意方向翻转。往上拖可以翻出底面，再按住那一面揉捏。点「翻面」可直接看另一面。键盘用四个方向键转动，按住空格揉捏。</p>
     <button class="primary dialog-ok" type="button">去捏捏<i data-icon="arrow"></i></button>
   </dialog>

@@ -23,6 +23,8 @@ test('软芯松手定型，在原处再捏可加深，翻面保留，新玩具�
       isMobile:touch, hasTouch:touch, deviceScaleFactor:1, reducedMotion:touch ? 'reduce' : 'no-preference',
     });
     const cdp = touch ? await page.context().newCDPSession(page) : null;
+    // This test compares toy surfaces before and after reset; the first-visit paw is tested in play.test.
+    await page.addInitScript(() => { localStorage.setItem('squish-web-learned', 'yes'); });
     await page.goto(process.env.SQUISH_SHAPE_URL || new URL('../dist/index.html',import.meta.url).href, {timeout:150_000});
     await page.waitForFunction(() => document.querySelector('#reset')?.disabled === false);
     const canvas = page.locator('#toy-canvas');
@@ -72,18 +74,24 @@ test('软芯松手定型，在原处再捏可加深，翻面保留，新玩具�
     const held = await capture('held');
     await lift();
     const released = await capture('released');
-    await page.waitForTimeout(2100);
+    await page.waitForTimeout(760);
+    const settled = await capture('settled');
+    await page.waitForTimeout(1340);
     const resting = await capture('resting');
     assert.equal(await page.locator('#integrity').innerText(),remaining);
     const pressure = changedPixels(before, held);
     const retained = changedPixels(before, resting);
-    const rebound = changedPixels(held, resting);
-    const drift = changedPixels(released, resting);
-    t.diagnostic(`软芯像素：按入 ${pressure}，松手两秒仍保留 ${retained}，按住到静置变化 ${rebound}，松手后自行变化 ${drift}`);
+    const wobble = changedPixels(held, settled);
+    const drift = changedPixels(settled, resting);
+    t.diagnostic(`软芯像素：按入 ${pressure}，松手两秒仍保留 ${retained}，暂时形变 ${wobble}，定型后变化 ${drift}`);
     assert.ok(pressure > 100, '按压本身应产生可见形变');
-    assert.ok(retained >= pressure*.85, `松手后应保留可见压痕，仅保留 ${retained}/${pressure} 像素`);
-    assert.ok(rebound <= Math.max(35, pressure*.10), '按住时的轮廓和压痕应保持');
-    assert.ok(drift <= Math.max(35, pressure*.05), '松手后形状不应自行变化');
+    assert.ok(retained > 100 && retained >= pressure*.85, '余波消退后，主体形变和指印仍应保留');
+    if (touch) {
+      assert.ok(wobble <= 35 && changedPixels(released, resting) <= 35, '减少动态效果时松手立即定型');
+    } else {
+      assert.ok(wobble > 100, '果冻松手时应产生可见的形变');
+    }
+    assert.ok(drift < 35, '软芯停稳后不再自行变化');
 
     await press(.55,.56);
     await page.waitForTimeout(1050);
@@ -93,6 +101,7 @@ test('软芯松手定型，在原处再捏可加深，翻面保留，新玩具�
     assert.equal(await page.locator('#integrity').innerText(),remaining);
     assert.ok(changedPixels(resting,twice) > 70,'同一处再捏应产生新的可见变化');
 
+    await activate('#play-menu');
     await activate('#turn-toy');
     await page.waitForTimeout(650);
     assert.ok(changedPixels(twice,await capture('back')) > 500,'翻面应展示另一面');
